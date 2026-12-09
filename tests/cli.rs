@@ -263,3 +263,153 @@ fn non_utf8_filename_and_extension() {
         "{out}"
     );
 }
+
+#[test]
+fn check_reports_changes_without_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let stale = "[[[cogsh echo new; touch ran ]]]\nold\n[[[end]]]\n";
+    let fresh = "[[[cogsh echo same ]]]\nsame\n[[[end]]]\n";
+    fs::write(dir.path().join("stale.txt"), stale).unwrap();
+    fs::write(dir.path().join("fresh.txt"), fresh).unwrap();
+
+    // up to date: success, no output
+    let o = cogshell(dir.path(), &["--check", "fresh.txt"], "");
+    assert_eq!(stdout(&o), "");
+    assert_eq!(String::from_utf8_lossy(&o.stderr), "");
+
+    // stale file anywhere in the list: all files checked, exit 5, nothing written
+    let o = cogshell(
+        dir.path(),
+        &["--check", "stale.txt", "fresh.txt", "-"],
+        stale,
+    );
+    assert_eq!(o.status.code(), Some(5));
+    assert_eq!(o.stdout, b"");
+    assert_eq!(
+        String::from_utf8_lossy(&o.stderr),
+        "stale.txt: would change\n<stdin>: would change\n"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("stale.txt")).unwrap(),
+        stale
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("fresh.txt")).unwrap(),
+        fresh
+    );
+    // blocks still ran
+    assert!(dir.path().join("ran").exists());
+
+    // errors still take precedence (exit 1)
+    let o = cogshell(
+        dir.path(),
+        &["--check", "-"],
+        "[[[cogsh exit 3 ]]]\n[[[end]]]\n",
+    );
+    assert_eq!(o.status.code(), Some(1));
+}
+
+#[test]
+fn check_diff() {
+    let dir = tempfile::tempdir().unwrap();
+    let stale = "[[[cogsh echo new ]]]\nold\n[[[end]]]\n";
+    fs::write(dir.path().join("stale.txt"), stale).unwrap();
+
+    // default: git diff --no-index
+    let o = cogshell(dir.path(), &["--check", "--diff", "stale.txt"], "");
+    assert_eq!(o.status.code(), Some(5));
+    let out = String::from_utf8(o.stdout).unwrap();
+    assert!(out.contains("\n-old\n+new\n"), "{out}");
+
+    // custom diff command
+    for source in ["stale.txt", "-"] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_cogshell"))
+            .args(["--check", "--diff", source])
+            // a command with args, given the current and new file paths
+            .env("COGSHELL_DIFF", "cat -u")
+            .current_dir(dir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stale.as_bytes())
+            .unwrap();
+        let o = child.wait_with_output().unwrap();
+        assert_eq!(o.status.code(), Some(5));
+        assert_eq!(
+            String::from_utf8(o.stdout).unwrap(),
+            format!("{stale}[[[cogsh echo new ]]]\nnew\n[[[end]]]\n")
+        );
+    }
+}
+
+#[test]
+fn check_diff_command_with_args_and_spaced_path() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("a b.txt"),
+        "[[[cogsh echo new ]]]\nold\n[[[end]]]\n",
+    )
+    .unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_cogshell"))
+        .args(["--check", "--diff", "a b.txt"])
+        .env("COGSHELL_DIFF", "diff -U0")
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(5));
+    let out = String::from_utf8(o.stdout).unwrap();
+    assert!(out.contains("--- ./a b.txt"), "{out}");
+    assert!(out.contains("@@ -2 +2 @@\n-old\n+new\n"), "{out}");
+
+    // a failing diff command is an error
+    let o = Command::new(env!("CARGO_BIN_EXE_cogshell"))
+        .args(["--check", "--diff", "a b.txt"])
+        .env("COGSHELL_DIFF", "exit 2;")
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    let err = String::from_utf8(o.stderr).unwrap();
+    assert!(err.contains(r#"diff command "exit 2;" failed"#), "{err}");
+}
+
+#[test]
+fn check_diff_dash_filename() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("-x.txt"),
+        "[[[cogsh echo new ]]]\nold\n[[[end]]]\n",
+    )
+    .unwrap();
+    let o = cogshell(dir.path(), &["--check", "--diff", "--", "-x.txt"], "");
+    assert_eq!(
+        o.status.code(),
+        Some(5),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let out = String::from_utf8(o.stdout).unwrap();
+    assert!(out.contains("\n-old\n+new\n"), "{out}");
+
+    // also safe for custom diff commands without "--"
+    let o = Command::new(env!("CARGO_BIN_EXE_cogshell"))
+        .args(["--check", "--diff", "--", "-x.txt"])
+        .env("COGSHELL_DIFF", "diff -u")
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(
+        o.status.code(),
+        Some(5),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let out = String::from_utf8(o.stdout).unwrap();
+    assert!(out.contains("\n-old\n+new\n"), "{out}");
+}

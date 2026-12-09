@@ -28,6 +28,10 @@ pub struct Args {
     pub suffix: Vec<u8>,
     /// The markers delimiting CogShell blocks
     pub markers: MarkerConfig,
+    /// Don't write anything; just report (via exit code) whether any file would change
+    pub check: bool,
+    /// With `check`, show a diff of each file that would change
+    pub diff: bool,
     /// Files to process
     pub files: Vec<FileOrStream<In>>,
 }
@@ -51,6 +55,8 @@ fn parse(mut parser: lexopt::Parser) -> Result<Command, lexopt::Error> {
     let mut checksum = false;
     let mut suffix = Vec::new();
     let mut markers = MarkerConfig::default();
+    let mut check = false;
+    let mut diff = false;
     let mut files = Vec::new();
 
     while let Some(arg) = parser.next()? {
@@ -64,6 +70,8 @@ fn parse(mut parser: lexopt::Parser) -> Result<Command, lexopt::Error> {
                 markers = MarkerConfig::from_bytes(value.as_encoded_bytes())
                     .map_err(|e| format!("invalid value {value:?} for '--markers': {e}"))?;
             }
+            Long("check") => check = true,
+            Long("diff") => diff = true,
             Short('h') | Long("help") => return Ok(Command::Help),
             Short('V') | Long("version") => return Ok(Command::Version),
             Value(file) => files.push(file.into()),
@@ -76,6 +84,12 @@ fn parse(mut parser: lexopt::Parser) -> Result<Command, lexopt::Error> {
     }
     if output.is_some() && files.len() > 1 {
         return Err("--output can only be used with a single FILE".into());
+    }
+    if check && output.is_some() {
+        return Err("--check cannot be used with --output".into());
+    }
+    if diff && !check {
+        return Err("--diff can only be used with --check".into());
     }
     let num_stdin = files
         .iter()
@@ -91,6 +105,8 @@ fn parse(mut parser: lexopt::Parser) -> Result<Command, lexopt::Error> {
         checksum,
         suffix,
         markers,
+        check,
+        diff,
         files,
     }))
 }
@@ -119,6 +135,8 @@ mod tests {
         assert!(!a.checksum);
         assert!(a.suffix.is_empty());
         assert_eq!(a.markers, MarkerConfig::default());
+        assert!(!a.check);
+        assert!(!a.diff);
         assert_eq!(a.files.len(), 1);
         assert_eq!(a.files[0].to_string(), "file.md");
     }
@@ -147,6 +165,13 @@ mod tests {
     }
 
     #[test]
+    fn check_and_diff() {
+        let a = run_args(&["--check", "--diff", "a.md", "b.md"]);
+        assert!(a.check);
+        assert!(a.diff);
+    }
+
+    #[test]
     fn multiple_files() {
         let a = run_args(&["a.md", "-", "--", "-weird-name"]);
         let files: Vec<_> = a.files.iter().map(|f| f.to_string()).collect();
@@ -169,6 +194,14 @@ mod tests {
         assert_eq!(
             err(&["-o", "out", "a", "b"]),
             "--output can only be used with a single FILE"
+        );
+        assert_eq!(
+            err(&["--check", "-o", "out", "a"]),
+            "--check cannot be used with --output"
+        );
+        assert_eq!(
+            err(&["--diff", "a"]),
+            "--diff can only be used with --check"
         );
         assert_eq!(err(&["-", "-"]), "stdin (\"-\") can only be given once");
     }

@@ -16,7 +16,7 @@ const DRIVER: &str = include_str!("driver.sh");
 
 /// Run all blocks in the file (in a single shell process) and return the file's new content (borrowed from the
 /// original if there are no blocks)
-pub fn run_file_blocks<'f>(file: &'f File) -> Result<Cow<'f, [u8]>> {
+pub fn execute_file_blocks<'f>(file: &'f File) -> Result<Cow<'f, [u8]>> {
     if file.blocks.is_empty() {
         return Ok(Cow::Borrowed(&file.content));
     }

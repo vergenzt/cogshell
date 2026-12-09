@@ -20,6 +20,14 @@ Options:
       --markers MARKERS    The program start, program end, and output end
                            markers, separated by spaces
                            [default: '[[[cogsh ]]] [[[end]]]']
+      --check              Don't modify any files; instead, list the files that
+                           would change and exit with status 5 if there are any.
+                           Blocks are still run, so their side effects still
+                           happen. Can't be used with --output.
+      --diff               With --check, show a diff of each file that would
+                           change, by running the bash command $COGSHELL_DIFF
+                           (default: 'git diff --no-index --') with the current
+                           and new file paths appended
   -h, --help               Print help
   -V, --version            Print version
 
