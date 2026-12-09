@@ -1,87 +1,120 @@
-use std::collections::VecDeque;
-use std::fmt::Display;
+use std::ops::Range;
 
-use annotate_snippets::{AnnotationKind, Level, Renderer, Snippet};
-use regex::Match;
+use annotate_snippets::{Annotation, AnnotationKind, Level, Renderer, Snippet};
 
-use crate::args::io::FileOrStream;
-use crate::args::io::InOrOut;
-use crate::parse::FileContext;
-use crate::parse::MarkerInst;
-use crate::parse::MarkerKind;
+use crate::parse::{FileContext, MarkerInst, MarkerKind};
 
 #[derive(Debug)]
-pub enum ParseErrorKind<'a> {
-    UnexpectedMarker(MarkerKind, MarkerInst<'a>),
-    UnexpectedEOF,
+pub enum ParseErrorKind {
+    /// Found a marker out of order. `open` holds the markers of the current incomplete block.
+    UnexpectedMarker {
+        found: MarkerInst,
+        open: Vec<MarkerInst>,
+    },
+    /// Reached end of file in the middle of a block
+    UnexpectedEof { open: Vec<MarkerInst> },
+    /// Output end marker must be on a later line than the program end marker
+    OutputEndOnProgramEndLine {
+        prog_end: MarkerInst,
+        outp_end: MarkerInst,
+    },
+    /// The output following a block no longer matches its checksum
+    OutputEdited {
+        prog_beg: MarkerInst,
+        checksum: Range<usize>,
+    },
 }
 
+#[derive(Debug)]
 pub struct ParseError<'a> {
-    pub kind: ParseErrorKind<'a>,
-    pub state: Vec<MarkerInst<'a>>,
+    pub kind: ParseErrorKind,
     pub ctx: &'a FileContext<'a>,
 }
 
-impl<T: InOrOut> Display for FileOrStream<T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.to_str())
-    }
-}
-
 impl ParseError<'_> {
-    fn print(&self) {
-        let ParseError { kind, ctx, state } = self;
-        let sought_idx = state.len();
-        let sought_str = String::from_utf8_lossy(&ctx.config.markers[sought_idx]);
-        let sought_kind: MarkerKind = sought_idx.into();
+    fn marker_str(&self, kind: MarkerKind) -> String {
+        String::from_utf8_lossy(&self.ctx.config.markers[kind as usize]).into_owned()
+    }
 
-        let source =
-            Snippet::source(String::from_utf8_lossy(&ctx.content)).path(ctx.source.to_string());
-        let error = Level::ERROR;
+    /// Error title, primary span (with label), and context spans (with labels)
+    #[allow(clippy::type_complexity)]
+    fn describe(&self) -> (String, (Range<usize>, String), Vec<(Range<usize>, String)>) {
+        let open_ctx = |open: &[MarkerInst]| -> Vec<_> {
+            open.iter()
+                .map(|m| (m.span.range(), format!("{} here", m.kind)))
+                .collect()
+        };
+        let expected = |open: &[MarkerInst]| {
+            let kind = MarkerKind::from(open.len());
+            format!("expected {kind} `{}`", self.marker_str(kind))
+        };
+        match &self.kind {
+            ParseErrorKind::UnexpectedMarker { found, open } => (
+                format!(
+                    "unexpected {} `{}`; {}",
+                    found.kind,
+                    self.marker_str(found.kind),
+                    expected(open)
+                ),
+                (found.span.range(), format!("unexpected {}", found.kind)),
+                open_ctx(open),
+            ),
+            ParseErrorKind::UnexpectedEof { open } => {
+                let eof = self.ctx.content.len();
+                (
+                    format!("unexpected end of file; {}", expected(open)),
+                    (eof..eof, "end of file".into()),
+                    open_ctx(open),
+                )
+            }
+            ParseErrorKind::OutputEndOnProgramEndLine { prog_end, outp_end } => (
+                format!(
+                    "{} must be on a later line than the {}",
+                    outp_end.kind, prog_end.kind
+                ),
+                (
+                    outp_end.span.range(),
+                    format!("{} on same line", outp_end.kind),
+                ),
+                vec![(prog_end.span.range(), format!("{} here", prog_end.kind))],
+            ),
+            ParseErrorKind::OutputEdited { prog_beg, checksum } => (
+                "generated output has been edited since its checksum was written; \
+                 delete the checksum to allow regenerating it"
+                    .into(),
+                (checksum.clone(), "checksum does not match output".into()),
+                vec![(prog_beg.span.range(), "block starts here".into())],
+            ),
+        }
+    }
 
-        let error = match kind {
-            ParseErrorKind::UnexpectedMarker(kind, marker) => {
-                let str = String::from_utf8_lossy(marker.bytes());
-                error
-                    .primary_title(format!(
-                        "unexpected {kind} {str}, expected {sought_kind} {sought_str}"
-                    ))
-                    .element(
-                        source.clone().annotation(
-                            AnnotationKind::Primary
-                                .span(marker.span.into())
-                                .label(format!("unexpected {kind}")),
-                        ),
-                    )
-            }
-            ParseErrorKind::UnexpectedEOF => {
-                let eof = ctx.content.len();
-                error
-                    .primary_title(format!(
-                        "unexpected end of file, expected {sought_kind} {sought_str}"
-                    ))
-                    .element({
-                        source
-                            .clone()
-                            .annotation(AnnotationKind::Primary.span(eof..eof).label("EOF"))
-                    })
-            }
+    /// Render a human-readable diagnostic for this error
+    pub fn render(&self, styled: bool) -> String {
+        let (title, (primary, primary_label), context) = self.describe();
+        let path = self.ctx.source.display_name().into_owned();
+
+        // annotate-snippets needs a str whose byte offsets match ours; fall back to a one-line message if the
+        // content isn't valid UTF-8
+        let Ok(source) = std::str::from_utf8(&self.ctx.content) else {
+            let loc = self.ctx.lines.loc(primary.start);
+            return format!("error: {path}:{loc}: {title}");
         };
 
-        let prev_markers =
-            state.iter().enumerate().map(|(i, prev_marker)| {
-                source.clone().annotation(
-                    AnnotationKind::Context
-                        .span(prev_marker.span.into())
-                        .label({
-                            let kind: MarkerKind = i.into();
-                            kind.description()
-                        }),
-                )
-            });
-        let error = error.elements(prev_markers);
-
-        let report = Renderer::styled().render(&[error]);
-        anstream::eprintln!("{}", report);
+        let annotations =
+            std::iter::once(AnnotationKind::Primary.span(primary).label(primary_label)).chain(
+                context
+                    .into_iter()
+                    .map(|(span, label)| AnnotationKind::Context.span(span).label(label)),
+            );
+        let annotations: Vec<Annotation> = annotations.collect();
+        let report = Level::ERROR
+            .primary_title(title)
+            .element(Snippet::source(source).path(path).annotations(annotations));
+        let renderer = if styled {
+            Renderer::styled()
+        } else {
+            Renderer::plain()
+        };
+        renderer.render(&[report])
     }
 }

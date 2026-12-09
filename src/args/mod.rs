@@ -8,27 +8,36 @@ use io::{FileOrStream, In, Out};
 
 use crate::config::MarkerConfig;
 
+/// CogShell: Generate parts of files with shell scripts
 #[derive(ArgParser, Debug, Clone)]
-#[bpaf(options)]
+#[bpaf(options, version)]
 pub struct Args {
-    #[bpaf(positional("FILE"))]
-    files: Vec<FileOrStream<In>>,
-
+    /// Write the output to OUTNAME ("-" for stdout) instead of modifying FILE in place
     #[bpaf(long("output"), short('o'), argument("OUTNAME"))]
-    /// Write the output to OUTNAME instead of inline
-    output: Option<FileOrStream<Out>>,
+    pub output: Option<FileOrStream<Out>>,
 
-    #[bpaf(long("prologue"), short('p'), argument::<OsString>("PROLOGUE"), parse(|s| Ok(s.into_encoded_bytes())), many)]
-    /// Prepend CogShell code in a file with PROLOGUE. Executed once per file before the first CogShell block.
-    prologue: Vec<Vec<u8>>,
+    /// Shell code run once per file (in the same shell) before the first block. May be repeated.
+    #[bpaf(long("prologue"), short('p'), argument::<OsString>("PROLOGUE"), map(OsString::into_encoded_bytes), many)]
+    pub prologue: Vec<Vec<u8>>,
 
+    /// Append a checksum after each output end marker, to detect manual edits to generated output
+    #[bpaf(long("checksum"), short('c'), switch)]
+    pub checksum: bool,
+
+    /// Append SUFFIX to each non-blank line of generated output
+    #[bpaf(long("suffix"), short('s'), argument::<OsString>("SUFFIX"), map(OsString::into_encoded_bytes), fallback(Vec::new()))]
+    pub suffix: Vec<u8>,
+
+    /// The three markers delimiting CogShell blocks, separated by spaces: program start, program end, and output end
     #[bpaf(
         long("markers"),
-        argument::<MarkerConfig>("START END END-OUTPUT"),
-        fallback(MarkerConfig::from_str("[[[cogsh ]]] [[[end]]]").unwrap()),
-        display_fallback,
+        argument::<MarkerConfig>("'START END END-OUTPUT'"),
+        fallback(MarkerConfig::default()),
+        display_fallback
     )]
-    /// The patterns surrounding cog inline instructions. Should include three
-    /// values separated by spaces, the start, end, and end-output markers.
-    markers: MarkerConfig,
+    pub markers: MarkerConfig,
+
+    /// Files to process ("-" for stdin)
+    #[bpaf(positional::<FileOrStream<In>>("FILE"), some("at least one FILE is required"))]
+    pub files: Vec<FileOrStream<In>>,
 }

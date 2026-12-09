@@ -1,22 +1,26 @@
 #!/usr/bin/env bash
+# Driver which runs all CogShell blocks of a single source file, in order, in one shell (so that variables and
+# functions defined by the prologue or earlier blocks are visible to later blocks).
+#
+# Invoked as: bash -c "<this script>" SOURCE TERMINATOR_1 ... TERMINATOR_N
+#
+# Each block's stdout is followed by "\n<TERMINATOR_i>\n" so that the caller can tell where its output ends.
 set -euo pipefail
 
-if test -f "${COGSH_PROLOGUE:-}"; then
-  echo "executing prologue for $COGSH_SOURCE..." >&2
-  source "$COGSH_PROLOGUE" --
+__cogsh_terminators=("$@")
+set -- # don't expose terminators to block code as positional args
+
+if [[ -n "${COGSH_PROLOGUE:-}" ]]; then
+  source "$COGSH_PROLOGUE" >&2
 fi
-printf "\n%s\n" "$1"; shift  # prologue terminator
 
-for ((i=1; i<=$COGSH_NUM_BLOCKS; i++)); do
-  export COGSH_BLOCK_PROG=${!COGSH_BLOCK_PROG_$i}
-  export COGSH_BLOCK_LINE=${!COGSH_BLOCK_LINE_$i}
-  export COGSH_BLOCK_COL=${!COGSH_BLOCK_COL_$i}
-  export COGSH_BLOCK_OFFSET=${!COGSH_BLOCK_OFFSET_$i}
-  export COGSH_BLOCK_OUTPUT_PFX=${!COGSH_BLOCK_OUTPUT_PFX_$i}
-  export COGSH_BLOCK_OUTPUT_PREV=${!COGSH_BLOCK_OUTPUT_PREV_$i}
+for ((__cogsh_i = 1; __cogsh_i <= COGSH_NUM_BLOCKS; __cogsh_i++)); do
+  for __cogsh_var in PROG LINE COL OFFSET OUTPUT_PFX OUTPUT_PREV; do
+    __cogsh_src="COGSH_BLOCK_${__cogsh_var}_${__cogsh_i}"
+    export "COGSH_BLOCK_${__cogsh_var}=${!__cogsh_src}"
+  done
+  export COGSH_BLOCK_NUM=$__cogsh_i
 
-  echo "executing block at $COGSH_SOURCE:$COGSH_BLOCK_LINE:$COGSH_BLOCK_COL..." >&2
-
-  source "$COGSH_BLOCK_PROG" --
-  printf "\n%s\n" "$1"; shift  # block terminator
+  source "$COGSH_BLOCK_PROG"
+  printf '\n%s\n' "${__cogsh_terminators[__cogsh_i - 1]}"
 done

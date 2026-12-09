@@ -1,115 +1,130 @@
-extern crate proc_macro;
+use std::ops::Range;
 
 use crate::{
-    parse::{Checksum, FileContext, MarkerInst, Span},
-    utils::{common_prefix_of_chars, leading_whitespace},
+    parse::{Checksum, FileContext, MarkerInst, ParseErrorKind},
+    utils::{common_prefix_of_chars, is_blank, leading_whitespace},
 };
 
-pub struct BlockMarkers<'a> {
-    pub prog_beg: MarkerInst<'a>,
-    pub prog_end: MarkerInst<'a>,
-    pub outp_end: MarkerInst<'a>,
+#[derive(Debug, Clone, Copy)]
+pub struct BlockMarkers {
+    pub prog_beg: MarkerInst,
+    pub prog_end: MarkerInst,
+    pub outp_end: MarkerInst,
 }
 
-impl<'a> BlockMarkers<'a> {
-    pub fn new(markers: &[MarkerInst<'a>; 3]) -> BlockMarkers<'a> {
-        let [prog_beg, prog_end, outp_end] = *markers;
-        Self {
-            prog_beg,
-            prog_end,
-            outp_end,
-        }
-    }
-}
-
-/// Everything needed to execute an embedded code block
+/// Everything needed to execute an embedded code block and splice its output back into the file
+#[derive(Debug)]
 pub struct Block<'a> {
     /// The markers which delimit this block
-    pub markers: BlockMarkers<'a>,
-    /// The (pre-trimmed) lines of the program to run
-    pub prog_lines: Vec<&'a [u8]>,
-    /// The text to prepend to lines of output
-    pub prog_whitespace_pfx: &'a [u8],
-    /// The unmodified previous output bytes found between the program end and output end markers
-    pub output_prev: &'a [u8],
-    /// The previous output checksum which followed this block's output end marker, if present
-    pub output_prev_hash: Option<Checksum<'a>>,
-    /// The full span of (the parsed version of) this block from start to end
-    pub span: Span,
+    pub markers: BlockMarkers,
+    /// The (prefix-stripped, dedented) program to run, newline-terminated
+    pub prog: Vec<u8>,
+    /// The text to prepend to non-blank lines of output
+    pub output_prefix: &'a [u8],
+    /// Byte range of the previous output: whole lines between the program end marker's line and the output end
+    /// marker's line
+    pub output_prev: Range<usize>,
+    /// Offset just past the output end marker and its checksum (if present)
+    pub end: usize,
 }
 
 impl<'a> Block<'a> {
     /// Parse a CogShell block from matched markers
-    pub fn new(ctx: &'a FileContext, markers: BlockMarkers<'a>) -> Self {
-        let FileContext { content, .. } = ctx;
+    pub fn parse(ctx: &'a FileContext, markers: BlockMarkers) -> Result<Self, ParseErrorKind> {
+        let FileContext { content, lines, .. } = ctx;
         let BlockMarkers {
             prog_beg,
             prog_end,
             outp_end,
-        } = &markers;
+        } = markers;
+        let beg_line = prog_beg.span.start.line;
+        let end_line = prog_end.span.start.line;
+        let out_line = outp_end.span.start.line;
+        let line = |l: usize| &content[lines.line_start(l)..lines.line_end(l)];
 
-        // find beginning of line containing start marker
-        let prog_pfx = &content[..*prog_beg.span.start];
-        let prog_start_line_idx = prog_pfx
-            .iter()
-            .rposition(|c| *c == b'\n')
-            .map(|i| i + 1)
-            .unwrap_or(0);
-        let mut prog_lines: Vec<_> = content[prog_start_line_idx..*prog_end.span.start]
-            .split(|b| *b == b'\n')
-            .collect();
+        if out_line == end_line {
+            return Err(ParseErrorKind::OutputEndOnProgramEndLine { prog_end, outp_end });
+        }
 
-        // save whitespace prefix of the marker lines for prepending to output
+        let start_line = line(beg_line);
+        let end_line_text = line(end_line);
+
+        // prefix output lines with the whitespace that the marker lines are indented by
         // https://github.com/nedbat/cog/blob/05842d65800458b1a18eba89770d8cb705cb503a/cogapp/cogapp.py#L57-L58
-        let prog_whitespace_pfx = {
-            let start_ws = leading_whitespace(&content[prog_start_line_idx..*prog_beg.span.start]);
-            if let Some(&prog_end_line_pfx) = prog_lines[1..].last() {
-                let end_ws = leading_whitespace(&prog_end_line_pfx);
-                common_prefix_of_chars(&vec![start_ws, end_ws]).unwrap()
-            } else {
-                start_ws
+        let output_prefix = common_prefix_of_chars([
+            leading_whitespace(start_line),
+            leading_whitespace(end_line_text),
+        ])
+        .unwrap();
+
+        let prog_lines: Vec<&[u8]> = if beg_line == end_line {
+            // single-line block: `[[[cogsh echo hi ]]]`
+            vec![content[prog_beg.span.end.offset..prog_end.span.start.offset].trim_ascii()]
+        } else {
+            let middle: Vec<&[u8]> = (beg_line + 1..end_line).map(line).collect();
+
+            // from cog implementation: "If the markers and lines all have the same prefix (end-of-line comment chars,
+            // for example), then remove it from all the lines."
+            // https://github.com/nedbat/cog/blob/05842d65800458b1a18eba89770d8cb705cb503a/cogapp/cogapp.py#L46-L48
+            let marker_lines = [
+                &start_line[..prog_beg.span.start.col],
+                &end_line_text[..prog_end.span.start.col],
+            ];
+            let nonblank_middle = middle.iter().copied().filter(|l| !is_blank(l));
+            let strip_pfx =
+                common_prefix_of_chars(marker_lines.into_iter().chain(nonblank_middle)).unwrap();
+            let strip = |l: &'a [u8]| l.strip_prefix(strip_pfx).unwrap_or(b"");
+
+            // code on the marker lines themselves (after the start marker / before the end marker)
+            let first_rest =
+                content[prog_beg.span.end.offset..lines.line_end(beg_line)].trim_ascii();
+            let last_pre = strip(&end_line_text[..prog_end.span.start.col]).trim_ascii_end();
+
+            let mut body: Vec<&[u8]> = middle.into_iter().map(strip).collect();
+            if !is_blank(last_pre) {
+                body.push(last_pre);
             }
+
+            // dedent body lines by their common indentation
+            let indents = body
+                .iter()
+                .filter(|l| !is_blank(l))
+                .map(|l| leading_whitespace(l));
+            let indent = common_prefix_of_chars(indents).unwrap_or(b"");
+            let body = body
+                .into_iter()
+                .map(|l| l.strip_prefix(indent).unwrap_or(l.trim_ascii_start()));
+
+            (!is_blank(first_rest))
+                .then_some(first_rest)
+                .into_iter()
+                .chain(body)
+                .collect()
         };
 
-        // from cog implementation: "If the markers and lines all have the same prefix (end-of-line comment chars, for
-        // example), then remove it from all the lines."
-        // https://github.com/nedbat/cog/blob/05842d65800458b1a18eba89770d8cb705cb503a/cogapp/cogapp.py#L46-L48
-        if let Some(prog_pfx_to_strip) = common_prefix_of_chars(&prog_lines) {
-            for line in prog_lines.iter_mut() {
-                *line = ByteStr::new(line.strip_prefix(prog_pfx_to_strip).unwrap());
-            }
+        let mut prog = prog_lines.join(&b'\n');
+        prog.push(b'\n');
+
+        let output_prev = lines.line_start(end_line + 1)..lines.line_start(out_line);
+        let output_prev_checksum =
+            Checksum::from_block_suffix(&content[outp_end.span.end.offset..]);
+        let end = outp_end.span.end.offset + output_prev_checksum.map_or(0, |c| c.len);
+
+        if let Some(checksum) = output_prev_checksum
+            && !checksum.matches(&content[output_prev.clone()])
+        {
+            return Err(ParseErrorKind::OutputEdited {
+                prog_beg,
+                checksum: outp_end.span.end.offset..end,
+            });
         }
 
-        // remove start marker from first line
-        prog_lines[0] = ByteStr::new(prog_lines[0][prog_beg.span.len()..].trim_ascii_start());
-
-        // dedent program lines after the first
-        let lines_to_dedent = prog_lines[1..].iter().filter(|l| !l.is_empty());
-        let line_indents = lines_to_dedent.map(|l| leading_whitespace(l));
-        if let Some(indent) = common_prefix_of_chars(line_indents) {
-            for line in prog_lines[1..].iter_mut() {
-                *line = ByteStr::new(line.strip_prefix(indent).unwrap_or(line));
-            }
-        }
-
-        let output_prev = content[*prog_end.span.start..*outp_end.span.end]
-            .trim_prefix(b"\n")
-            .trim_suffix(b"\n");
-        let block_sfx = &content[*outp_end.span.end..];
-        let output_prev_hash = Checksum::from_block_suffix(block_sfx);
-
-        let span = Span {
-            start: prog_beg.span.start,
-            end: outp_end.span.end,
-        };
-
-        Self {
-            prog_lines,
-            prog_whitespace_pfx,
+        Ok(Self {
             markers,
+            prog,
+            output_prefix,
             output_prev,
-            output_prev_hash,
-            span,
-        }
+            end,
+        })
     }
 }

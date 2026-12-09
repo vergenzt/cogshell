@@ -6,6 +6,9 @@ mod loc;
 mod marker;
 mod span;
 
+#[cfg(test)]
+mod tests;
+
 pub use block::*;
 pub use checksum::*;
 pub use errors::*;

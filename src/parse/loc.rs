@@ -1,59 +1,129 @@
-use std::{
-    bstr::ByteStr,
-    fmt::Display,
-    ops::{Add, Deref, Sub},
-};
+use std::fmt::{self, Display};
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Loc {
     /// Byte offset
     pub offset: usize,
     /// Line number (0-indexed)
     pub line: usize,
-    /// Column number (0-indexed)
+    /// Column number, in bytes (0-indexed)
     pub col: usize,
 }
 
-impl Deref for Loc {
-    type Target = usize;
-
-    fn deref(&self) -> &Self::Target {
-        &self.offset
-    }
-}
-
 impl Display for Loc {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, ":{}:{}", self.line, self.col)
+    /// Formats as 1-indexed `line:col`, as conventional for editors and compilers
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}", self.line + 1, self.col + 1)
     }
 }
 
-impl Add<&[u8]> for Loc {
-    type Output = Loc;
+/// Index of line start offsets, for converting byte offsets into line/column locations
+#[derive(Debug, Clone)]
+pub struct LineIndex {
+    /// Offset of the start of each line
+    starts: Vec<usize>,
+    /// Total length of the content
+    len: usize,
+}
 
-    fn add(self, rhs: &[u8]) -> Self::Output {
-        let (lines, last_line_len) = match rhs
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| **c == b'\n')
-            .enumerate()
-            .last()
-        {
-            None => (0, rhs.len()),
-            Some((nl_idx, (nl_pos, _))) => (nl_idx + 1, rhs.len() - nl_pos),
-        };
+impl LineIndex {
+    pub fn new(content: &[u8]) -> Self {
+        let starts = std::iter::once(0)
+            .chain(
+                content
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| **c == b'\n')
+                    .map(|(i, _)| i + 1),
+            )
+            .collect();
+        Self {
+            starts,
+            len: content.len(),
+        }
+    }
+
+    pub fn loc(&self, offset: usize) -> Loc {
+        let line = self.starts.partition_point(|&s| s <= offset) - 1;
         Loc {
-            offset: self.offset + rhs.len(),
-            line: self.line + lines,
-            col: last_line_len,
+            offset,
+            line,
+            col: offset - self.starts[line],
+        }
+    }
+
+    /// Offset of the start of the given line (or end of content, if past the last line)
+    pub fn line_start(&self, line: usize) -> usize {
+        self.starts.get(line).copied().unwrap_or(self.len)
+    }
+
+    /// Offset of the end of the given line, excluding its newline
+    pub fn line_end(&self, line: usize) -> usize {
+        match self.starts.get(line + 1) {
+            Some(next) => next - 1,
+            None => self.len,
         }
     }
 }
 
-impl Sub<Loc> for Loc {
-    type Output = usize;
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    fn sub(self, rhs: Loc) -> Self::Output {
-        self.offset - rhs.offset
+    #[test]
+    fn locs() {
+        let idx = LineIndex::new(b"ab\ncd\n\nx");
+        assert_eq!(
+            idx.loc(0),
+            Loc {
+                offset: 0,
+                line: 0,
+                col: 0
+            }
+        );
+        assert_eq!(
+            idx.loc(2),
+            Loc {
+                offset: 2,
+                line: 0,
+                col: 2
+            }
+        );
+        assert_eq!(
+            idx.loc(3),
+            Loc {
+                offset: 3,
+                line: 1,
+                col: 0
+            }
+        );
+        assert_eq!(
+            idx.loc(6),
+            Loc {
+                offset: 6,
+                line: 2,
+                col: 0
+            }
+        );
+        assert_eq!(
+            idx.loc(7),
+            Loc {
+                offset: 7,
+                line: 3,
+                col: 0
+            }
+        );
+        assert_eq!(
+            idx.loc(8),
+            Loc {
+                offset: 8,
+                line: 3,
+                col: 1
+            }
+        );
+        assert_eq!(idx.line_end(0), 2);
+        assert_eq!(idx.line_end(2), 6);
+        assert_eq!(idx.line_end(3), 8);
+        assert_eq!(idx.line_start(4), 8);
     }
 }

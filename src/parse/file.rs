@@ -1,6 +1,5 @@
+use std::io;
 use std::ops::Deref;
-
-use std::{fs, io};
 
 use regex::bytes::Regex;
 
@@ -9,13 +8,16 @@ use super::errors::{ParseError, ParseErrorKind};
 use super::marker::MarkerKind;
 use crate::args::io::{FileOrStream, In};
 use crate::config::Config;
-use crate::parse::{BlockMarkers, Loc, MarkerInst, Span};
+use crate::parse::{BlockMarkers, LineIndex, MarkerInst, Span};
 
+#[derive(Debug)]
 pub struct FileContext<'a> {
     /// The filename or input stream containing CogShell block(s)
     pub source: FileOrStream<In>,
     /// The original content of the source
     pub content: Vec<u8>,
+    /// Line offsets of `content`
+    pub lines: LineIndex,
     /// Config used to parse the source
     pub config: &'a Config,
 }
@@ -24,14 +26,21 @@ impl<'a> FileContext<'a> {
     pub fn new(source: FileOrStream<In>, config: &'a Config) -> io::Result<Self> {
         let mut content = vec![];
         source.open()?.read_to_end(&mut content)?;
-        Ok(Self {
+        Ok(Self::from_content(source, content, config))
+    }
+
+    pub fn from_content(source: FileOrStream<In>, content: Vec<u8>, config: &'a Config) -> Self {
+        let lines = LineIndex::new(&content);
+        Self {
             source,
             content,
+            lines,
             config,
-        })
+        }
     }
 }
 
+#[derive(Debug)]
 pub struct File<'a> {
     /// The context used to parse the file
     pub ctx: &'a FileContext<'a>,
@@ -47,82 +56,73 @@ impl<'a> Deref for File<'a> {
     }
 }
 
+/// Build a regex matching any of the markers, with capture group `m{i}` for marker `i`.
+/// Longer markers are tried first so that e.g. `[[[end]]]` wins over `]]]` (were they to start at the same offset).
+fn markers_regex(config: &Config) -> Regex {
+    let mut order: Vec<usize> = (0..3).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(config.markers[i].len()));
+    let alternatives: Vec<String> = order
+        .into_iter()
+        .map(|i| {
+            let escaped: String = config.markers[i]
+                .iter()
+                .map(|b| format!(r"\x{b:02x}"))
+                .collect();
+            format!("(?<m{i}>{escaped})")
+        })
+        .collect();
+    Regex::new(&format!("(?-u){}", alternatives.join("|"))).unwrap()
+}
+
 impl<'a> File<'a> {
-    pub fn from(ctx: &'a FileContext<'a>) -> Result<File<'a>, ParseError<'a>> {
-        let content = &ctx.content;
+    pub fn parse(ctx: &'a FileContext<'a>) -> Result<File<'a>, ParseError<'a>> {
+        let err = |kind| ParseError { kind, ctx };
+        let markers_re = markers_regex(ctx.config);
 
-        let markers_re = {
-            let mut re_buf = String::from("(?-u)");
-            for (i, marker) in ctx.config.markers.iter().enumerate() {
-                if i > 0 {
-                    re_buf.push('|');
-                }
-                re_buf.push('(');
-                for byte in marker.iter() {
-                    re_buf.push_str(&format!(r"\x{:02x}", byte));
-                }
-                re_buf.push(')');
-            }
-            Regex::new(&re_buf).unwrap()
-        };
-
-        let mut line: usize = 0;
-        let mut line_start: usize = 0;
         let mut blocks: Vec<Block> = Vec::new();
         let mut state: Vec<MarkerInst> = Vec::with_capacity(3);
 
-        for caps in markers_re.captures_iter(content) {
+        for caps in markers_re.captures_iter(&ctx.content) {
             let mat = caps.get_match();
+            let kind: MarkerKind = (0..3)
+                .find(|i| caps.name(&format!("m{i}")).is_some())
+                .unwrap()
+                .into();
+            let span = Span {
+                start: ctx.lines.loc(mat.start()),
+                end: ctx.lines.loc(mat.end()),
+            };
+            let marker = MarkerInst { kind, span };
 
-            // just a newline -> increment our line count and skip
-            if mat.as_bytes() == &[b'\n'] {
-                line += 1;
-                line_start = mat.end();
-                continue;
+            if kind as usize != state.len() {
+                return Err(err(ParseErrorKind::UnexpectedMarker {
+                    found: marker,
+                    open: state,
+                }));
             }
+            state.push(marker);
 
-            // determine marker kind based on
-            let kind: MarkerKind = {
-                let grp_idx = (1..=3).find_map(|i| caps.get(i).and(Some(i))).unwrap();
-                (grp_idx - 1).into()
-            };
-            let start = Loc {
-                offset: mat.range().start,
-                line,
-                col: mat.range().start - line_start,
-            };
-            let end = start + mat.as_bytes();
-            let span = Span { start, end };
-            let marker = MarkerInst::new(content, span);
-
-            if kind as usize == state.len() {
-                state.push(marker);
-
-                // check for complete marker set
-                if state.len() == 3 {
-                    let markers = BlockMarkers::new(state.split_off(0).as_array().unwrap());
-                    let block = Block::new(ctx, markers);
-                    blocks.push(block);
-                }
-            } else {
-                return Err(ParseError {
-                    kind: ParseErrorKind::UnexpectedMarker(kind, marker),
-                    state,
+            // check for complete marker set
+            if let [prog_beg, prog_end, outp_end] = state[..] {
+                state.clear();
+                let block = Block::parse(
                     ctx,
-                });
+                    BlockMarkers {
+                        prog_beg,
+                        prog_end,
+                        outp_end,
+                    },
+                )
+                .map_err(err)?;
+                blocks.push(block);
             }
         }
 
         // unmatched markers left over
         if !state.is_empty() {
-            return Err(ParseError {
-                kind: ParseErrorKind::UnexpectedEOF,
-                state,
-                ctx,
-            });
+            return Err(err(ParseErrorKind::UnexpectedEof { open: state }));
         }
 
-        // all markers matched
         Ok(File { ctx, blocks })
     }
 }

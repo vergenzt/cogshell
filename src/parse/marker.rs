@@ -1,39 +1,31 @@
-use std::{bstr::ByteStr, fmt::Display};
+use std::fmt::{self, Display};
 
 use crate::parse::Span;
 
+/// An instance of a marker found in the source content
 #[derive(Debug, Clone, Copy)]
-pub struct MarkerInst<'a> {
-    /// The content this marker was matched from
-    content: &'a [u8],
+pub struct MarkerInst {
+    pub kind: MarkerKind,
     /// The span within the content where the marker was found
     pub span: Span,
 }
 
-impl<'a> MarkerInst<'a> {
-    pub fn new(content: &'a [u8], span: Span) -> Self {
-        Self { content, span }
-    }
-
-    pub fn bytes(&self) -> &'a [u8] {
-        &self.content[*self.span.start..*self.span.end]
-    }
-}
-
 /// A kind of marker
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum MarkerKind {
-    // (note: order matters; discriminant used as index into parser state vec.)
+    // (note: order matters; discriminant used as index into parser state vec and marker config.)
     /// Indicates the start of an embedded CogShell program
     ProgramStart = 0,
     /// Indicates the end of an embedded CogShell program, and the start of its output
-    ProgramEnd,
+    ProgramEnd = 1,
     /// Indicates the end of an embedded CogShell program's output
-    OutputEnd,
+    OutputEnd = 2,
 }
 
 impl MarkerKind {
-    pub fn description(self: MarkerKind) -> &'static str {
+    pub const ALL: [MarkerKind; 3] = [Self::ProgramStart, Self::ProgramEnd, Self::OutputEnd];
+
+    pub fn description(self) -> &'static str {
         match self {
             MarkerKind::ProgramStart => "program start marker",
             MarkerKind::ProgramEnd => "program end marker",
@@ -44,16 +36,12 @@ impl MarkerKind {
 
 impl From<usize> for MarkerKind {
     fn from(i: usize) -> MarkerKind {
-        [
-            MarkerKind::ProgramStart,
-            MarkerKind::ProgramEnd,
-            MarkerKind::OutputEnd,
-        ][i]
+        Self::ALL[i]
     }
 }
 
 impl Display for MarkerKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.description())
     }
 }

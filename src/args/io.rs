@@ -1,13 +1,12 @@
 use std::{
-    bstr::ByteStr,
-    ffi::OsStr,
+    borrow::Cow,
+    convert::Infallible,
+    fmt::{self, Display},
     fs::File,
-    io::{self},
-    path::PathBuf,
+    io,
+    path::{Path, PathBuf},
     str::FromStr,
 };
-
-use bstr::{BStr, ByteSlice};
 
 // https://rust-lang.github.io/api-guidelines/future-proofing.html#sealed-traits-protect-against-downstream-implementations-c-sealed
 mod private {
@@ -22,12 +21,12 @@ pub struct In;
 #[derive(Debug, Clone)]
 pub struct Out;
 
-pub trait InOrOut: private::SealedInOrOut {
+pub trait InOrOut: private::SealedInOrOut + Clone {
     type IOBox;
     fn inst() -> Self;
     const STREAM_LABEL: &'static str;
     fn open_stream() -> Self::IOBox;
-    fn open_file(file: &PathBuf) -> io::Result<Self::IOBox>;
+    fn open_file(file: &Path) -> io::Result<Self::IOBox>;
 }
 
 macro_rules! impl_in_or_out {
@@ -41,7 +40,7 @@ macro_rules! impl_in_or_out {
             fn open_stream() -> Self::IOBox {
                 Box::new(io::$streamname())
             }
-            fn open_file(file: &PathBuf) -> io::Result<Self::IOBox> {
+            fn open_file(file: &Path) -> io::Result<Self::IOBox> {
                 Ok(Box::new($openfile(file)?))
             }
         }
@@ -60,27 +59,19 @@ pub enum FileOrStream<IO: InOrOut> {
 }
 
 impl<IO: InOrOut> FileOrStream<IO> {
-    pub fn file(path: PathBuf) -> Self {
-        Self::File(path, IO::inst())
-    }
-
-    pub fn stream() -> Self {
-        Self::Stream(IO::inst())
-    }
-
     /// Get a name for this stream suitable for display
-    pub fn to_str(&self) -> &str {
+    pub fn display_name(&self) -> Cow<'_, str> {
         match self {
-            FileOrStream::File(path_buf, _) => path_buf.to_str().unwrap(),
-            FileOrStream::Stream(_) => IO::STREAM_LABEL,
+            Self::File(path, _) => path.to_string_lossy(),
+            Self::Stream(_) => Cow::Borrowed(IO::STREAM_LABEL),
         }
     }
 
-    /// Get name for this stream for env var value
-    pub fn to_bstr(&self) -> &ByteStr {
+    /// Get the raw bytes of this stream's name (e.g. for an env var value)
+    pub fn name_bytes(&self) -> &[u8] {
         match self {
-          FileOrStream::File(path_buf, _) => ByteSlice::from_os_str(path_buf.
-            FileOrStream::Stream(_) => OsStr::new(IO::STREAM_LABEL),
+            Self::File(path, _) => path.as_os_str().as_encoded_bytes(),
+            Self::Stream(_) => IO::STREAM_LABEL.as_bytes(),
         }
     }
 
@@ -94,7 +85,7 @@ impl<IO: InOrOut> FileOrStream<IO> {
 }
 
 impl<IO: InOrOut> FromStr for FileOrStream<IO> {
-    type Err = !;
+    type Err = Infallible;
 
     /// Convert "-" into stdin or stdout, depending on stream type
     fn from_str(s: &str) -> Result<Self, Self::Err> {
@@ -106,20 +97,8 @@ impl<IO: InOrOut> FromStr for FileOrStream<IO> {
     }
 }
 
-// impl<IO: InOrOut> Display for FileOrStream<IO> {
-//     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-//         match self {
-//             Self::Stream(_) => f.write_str(IO::STREAM_LABEL),
-//             Self::File(path_buf, _) => {
-//                 let path = path_buf.to_str().unwrap();
-//                 match path {
-//                     "-" | In::STREAM_LABEL | Out::STREAM_LABEL => {
-//                         f.write_str("./");
-//                     }
-//                     _ => (),
-//                 }
-//                 path.fmt(f)
-//             }
-//         }
-//     }
-// }
+impl<IO: InOrOut> Display for FileOrStream<IO> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.display_name())
+    }
+}
