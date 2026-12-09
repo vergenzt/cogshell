@@ -12,7 +12,7 @@ use crate::args::io::FileOrStream;
 use crate::error::{Error, Result};
 use crate::parse::{Block, Checksum, File};
 
-const PROGRAM: &str = include_str!("program.sh");
+const DRIVER: &str = include_str!("driver.sh");
 
 /// Run all blocks in the file and return the file's new content (borrowed from the original if there are no blocks)
 pub fn run<'f>(file: &'f File) -> Result<Cow<'f, [u8]>> {
@@ -47,7 +47,7 @@ fn run_blocks(file: &File) -> Result<Vec<Vec<u8>>> {
         .collect();
 
     let mut cmd = Command::new("bash");
-    cmd.arg("-c").arg(PROGRAM);
+    cmd.arg("-c").arg(DRIVER);
     cmd.arg(OsStr::from_bytes(file.source.name_bytes())); // make source also available as $0
     cmd.args(&terminators); // passed as args rather than env to reduce visibility to block code
 
