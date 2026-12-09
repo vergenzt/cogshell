@@ -26,6 +26,9 @@ pub struct Block<'a> {
     pub output_prev: Range<usize>,
     /// Offset just past the output end marker and its checksum (if present)
     pub end: usize,
+    /// Whether every line of the block's program (marker lines included) ends in CRLF, in which case output lines
+    /// should too
+    pub crlf: bool,
 }
 
 impl<'a> Block<'a> {
@@ -40,7 +43,14 @@ impl<'a> Block<'a> {
         let beg_line = prog_beg.span.start.line;
         let end_line = prog_end.span.start.line;
         let out_line = outp_end.span.start.line;
-        let line = |l: usize| &content[lines.line_start(l)..lines.line_end(l)];
+        let raw_line = |l: usize| &content[lines.line_start(l)..lines.line_end(l)];
+        let crlf = (beg_line..=end_line).all(|l| raw_line(l).ends_with(b"\r"));
+        // (a trailing CR is stripped from every line, whether or not the whole block is CRLF, since bash would
+        // otherwise treat it as part of the last word on the line)
+        let line = |l: usize| {
+            let raw = raw_line(l);
+            raw.strip_suffix(b"\r").unwrap_or(raw)
+        };
 
         if out_line == end_line {
             return Err(ParseErrorKind::OutputEndOnProgramEndLine { prog_end, outp_end });
@@ -125,6 +135,7 @@ impl<'a> Block<'a> {
             output_prefix,
             output_prev,
             end,
+            crlf,
         })
     }
 }

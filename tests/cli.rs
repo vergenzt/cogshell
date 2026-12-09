@@ -539,3 +539,30 @@ fn missing_file() {
     let err = String::from_utf8(o.stderr).unwrap();
     assert!(err.contains("nope.txt: No such file or directory"), "{err}");
 }
+
+#[test]
+fn crlf_line_endings() {
+    let dir = tempfile::tempdir().unwrap();
+    // multi-line program (which bash would reject with CRs left in), output with a blank line, and a suffix
+    let input = "# [[[cogsh\r\n# if true; then\r\n#   printf 'a\\n\\nb\\n'\r\n# fi\r\n# ]]]\r\nold\r\n# [[[end]]]\r\n";
+    assert_eq!(
+        stdout(&cogshell(dir.path(), &["-s", " #", "-"], input)),
+        input.replace("old\r\n", "a #\r\n\r\nb #\r\n")
+    );
+
+    // LF-only block in an otherwise-CRLF file: LF output
+    let input = "x\r\n[[[cogsh echo a ]]]\n[[[end]]]\r\n";
+    assert_eq!(
+        stdout(&cogshell(dir.path(), &["-"], input)),
+        "x\r\n[[[cogsh echo a ]]]\na\n[[[end]]]\r\n"
+    );
+
+    // idempotent with checksums
+    let input = "[[[cogsh echo a ]]]\r\n[[[end]]]\r\n";
+    let out = stdout(&cogshell(dir.path(), &["-c", "-"], input));
+    assert!(
+        out.starts_with("[[[cogsh echo a ]]]\r\na\r\n[[[end]]] (sum: "),
+        "{out:?}"
+    );
+    assert_eq!(stdout(&cogshell(dir.path(), &["-c", "-"], &out)), out);
+}

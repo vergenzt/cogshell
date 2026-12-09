@@ -62,6 +62,10 @@ fn parse_one(content: &str) -> (String, String, String) {
     "# [[[cogsh\n# echo a\n\n# echo b\n# ]]]\n# [[[end]]]\n",
     "echo a\n\necho b\n", "", "",
   },
+  crlf_stripped = {
+    "  # [[[cogsh\r\n  # if true; then\r\n  #   echo a\r\n\r\n  # fi\r\n  # ]]]\r\nold\r\n  # [[[end]]]\r\n",
+    "if true; then\n  echo a\n\nfi\n", "  ", "old\r\n",
+  },
 )]
 fn block_parsing(content: &str, prog: &str, prefix: &str, prev: &str) {
     assert_eq!(
@@ -74,6 +78,21 @@ fn parse_err(content: &str) -> String {
     let config = config();
     let ctx = ctx(&config, content);
     File::parse(&ctx).unwrap_err().render(false)
+}
+
+fn crlf(content: &str) -> bool {
+    let config = config();
+    let ctx = ctx(&config, content);
+    File::parse(&ctx).unwrap().blocks[0].crlf
+}
+
+#[test]
+fn crlf_detection() {
+    assert!(crlf("[[[cogsh echo ]]]\r\n[[[end]]]\n"));
+    assert!(crlf("[[[cogsh\r\necho\r\n]]]\r\n[[[end]]]\n"));
+    assert!(!crlf("[[[cogsh echo ]]]\n[[[end]]]\r\n"));
+    // mixed line endings within the program: not CRLF
+    assert!(!crlf("[[[cogsh\r\necho\n]]]\r\n[[[end]]]\r\n"));
 }
 
 #[test]

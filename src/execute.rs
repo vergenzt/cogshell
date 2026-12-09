@@ -166,20 +166,26 @@ fn read_until_terminator(
 }
 
 /// Format a block's raw output for insertion into the file: prefix and suffix non-blank lines, and ensure the output
-/// ends with a newline (so the output end marker stays on its own line).
-fn format_output(raw: &[u8], prefix: &[u8], suffix: &[u8]) -> Vec<u8> {
+/// ends with a newline (so the output end marker stays on its own line). With `crlf`, every line ends with CRLF
+/// (whether or not the raw output's lines already did).
+fn format_output(raw: &[u8], prefix: &[u8], suffix: &[u8], crlf: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(raw.len());
     if raw.is_empty() {
         return out;
     }
     let raw = raw.strip_suffix(b"\n").unwrap_or(raw);
     for line in raw.split(|&b| b == b'\n') {
+        let line = if crlf {
+            line.strip_suffix(b"\r").unwrap_or(line)
+        } else {
+            line
+        };
         if !line.is_empty() {
             out.extend_from_slice(prefix);
             out.extend_from_slice(line);
             out.extend_from_slice(suffix);
         }
-        out.push(b'\n');
+        out.extend_from_slice(if crlf { b"\r\n" } else { b"\n" });
     }
     out
 }
@@ -196,7 +202,12 @@ fn render(file: &File, outputs: &[Vec<u8>]) -> Vec<u8> {
             end,
             ..
         } = block;
-        let generated = format_output(raw, block.output_prefix, &file.config.output_line_suffix);
+        let generated = format_output(
+            raw,
+            block.output_prefix,
+            &file.config.output_line_suffix,
+            block.crlf,
+        );
 
         // everything up to and including the program end marker's line
         out.extend_from_slice(&content[cursor..output_prev.start]);
@@ -231,11 +242,17 @@ mod tests {
 
     #[test]
     fn output_formatting() {
-        assert_eq!(format_output(b"", b"  ", b""), b"");
-        assert_eq!(format_output(b"a", b"  ", b""), b"  a\n");
+        assert_eq!(format_output(b"", b"  ", b"", false), b"");
+        assert_eq!(format_output(b"a", b"  ", b"", false), b"  a\n");
         assert_eq!(
-            format_output(b"a\n\nb\n", b"  ", b" #"),
+            format_output(b"a\n\nb\n", b"  ", b" #", false),
             b"  a #\n\n  b #\n"
+        );
+        // CRLF: every line gets CRLF, without doubling CRs already in the output
+        assert_eq!(format_output(b"", b"  ", b"", true), b"");
+        assert_eq!(
+            format_output(b"a\n\nb\r\n", b"  ", b" #", true),
+            b"  a #\r\n\r\n  b #\r\n"
         );
     }
 }
