@@ -250,7 +250,7 @@ fn non_utf8_filename_and_extension() {
     let path = dir.path().join(name);
     fs::write(
         &path,
-        "[[[cogsh\nprintf %s \"$COGSH_SOURCE\" | od -An -tx1 | tr -d ' \\n'; echo\nbasename \"$COGSH_BLOCK_OUTPUT_PREV\" | od -An -tx1 | tr -d ' \\n'; echo\n]]]\n[[[end]]]\n",
+        "[[[cogsh\nprintf %s \"$COGSH_SOURCE\" | od -An -tx1 | tr -d ' \\n'; echo\nprintf %s \"$(basename \"$COGSH_BLOCK_OUTPUT_PREV\")\" | od -An -tx1 | tr -d ' \\n'; echo\n]]]\n[[[end]]]\n",
     )
     .unwrap();
     stdout(&cogshell(dir.path(), &[name], ""));
@@ -364,7 +364,11 @@ fn check_diff_command_with_args_and_spaced_path() {
         .unwrap();
     assert_eq!(o.status.code(), Some(5));
     let out = String::from_utf8(o.stdout).unwrap();
-    assert!(out.contains("--- ./a b.txt"), "{out}");
+    // GNU diff quotes filenames containing spaces; BSD diff doesn't
+    assert!(
+        out.contains("--- ./a b.txt") || out.contains("--- \"./a b.txt\""),
+        "{out}"
+    );
     assert!(out.contains("@@ -2 +2 @@\n-old\n+new\n"), "{out}");
 
     // a failing diff command is an error
