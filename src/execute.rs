@@ -4,7 +4,7 @@ use std::fs;
 use std::io::{self, BufRead, BufReader};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 
 use uuid::Uuid;
 
@@ -35,16 +35,15 @@ pub fn execute_file_blocks<'f>(file: &'f File) -> Result<Cow<'f, [u8]>> {
         FileOrStream::Stream(_) => None,
     };
 
-    // nonces to figure out where output from one block ends and the next begins
-    let terminators: Vec<String> = file
-        .blocks
-        .iter()
-        .map(|_| format!("COGSH-END-{}", Uuid::new_v4().simple()))
-        .collect();
+    // nonces to figure out where the prologue and each block's output end
+    let new_terminator = || format!("COGSH-END-{}", Uuid::new_v4().simple());
+    let prologue_terminator = new_terminator();
+    let terminators: Vec<String> = file.blocks.iter().map(|_| new_terminator()).collect();
 
     let mut cmd = Command::new("bash");
     cmd.arg("-c").arg(DRIVER);
     cmd.arg(OsStr::from_bytes(file.source.name_bytes())); // make source also available as $0
+    cmd.arg(&prologue_terminator);
     cmd.args(&terminators); // passed as args rather than env to reduce visibility to block code
 
     cmd.env("COGSH_SOURCE", OsStr::from_bytes(file.source.name_bytes()));
@@ -96,6 +95,17 @@ pub fn execute_file_blocks<'f>(file: &'f File) -> Result<Cow<'f, [u8]>> {
         .map_err(|e| Error::msg(format!("failed to run bash: {e}")))?;
     let mut reader = BufReader::new(child.stdout.take().unwrap());
 
+    // (the prologue's stdout is redirected to stderr, so there's no output to keep here)
+    if read_until_terminator(&mut reader, prologue_terminator.as_bytes())?.is_none() {
+        drop(reader);
+        let status = child.wait()?;
+        return Err(Error::msg(format!(
+            "{}: prologue {}",
+            file.source,
+            failure_reason(status)
+        )));
+    }
+
     let mut outputs = Vec::with_capacity(file.blocks.len());
     for (block, terminator) in file.blocks.iter().zip(&terminators) {
         match read_until_terminator(&mut reader, terminator.as_bytes())? {
@@ -104,12 +114,11 @@ pub fn execute_file_blocks<'f>(file: &'f File) -> Result<Cow<'f, [u8]>> {
                 drop(reader);
                 let status = child.wait()?;
                 let loc = block.markers.prog_beg.span.start;
-                let reason = if status.success() {
-                    "exited early".to_string()
-                } else {
-                    format!("failed ({status})")
-                };
-                return Err(Error::msg(format!("{}:{loc}: block {reason}", file.source)));
+                return Err(Error::msg(format!(
+                    "{}:{loc}: block {}",
+                    file.source,
+                    failure_reason(status)
+                )));
             }
         }
     }
@@ -122,6 +131,15 @@ pub fn execute_file_blocks<'f>(file: &'f File) -> Result<Cow<'f, [u8]>> {
         )));
     }
     Ok(Cow::Owned(render(file, &outputs)))
+}
+
+/// Describe why the driver stopped before reaching a terminator
+fn failure_reason(status: ExitStatus) -> String {
+    if status.success() {
+        "exited early".to_string()
+    } else {
+        format!("failed ({status})")
+    }
 }
 
 /// Read lines until one consisting of exactly `terminator`. Returns `None` on EOF.

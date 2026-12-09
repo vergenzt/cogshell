@@ -33,8 +33,9 @@ Options:
 
 Blocks:
   All blocks in a file run in order, in a single bash shell, from the file's
-  directory. A block's stdout replaces the lines between its program end and
-  output end markers. For example:
+  directory, with 'set -euo pipefail' in effect (so a failing command or an
+  unset variable fails the block). A block's stdout replaces the lines between
+  its program end and output end markers. For example:
 
     <!--[[[cogsh
     for n in 1 2; do echo "- item $n"; done

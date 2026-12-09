@@ -417,3 +417,125 @@ fn check_diff_dash_filename() {
     let out = String::from_utf8(o.stdout).unwrap();
     assert!(out.contains("\n-old\n+new\n"), "{out}");
 }
+
+#[test]
+fn prologue_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = "[[[cogsh echo hi ]]]\n[[[end]]]\n";
+    let err = stderr(&cogshell(dir.path(), &["-p", "exit 3", "-"], input));
+    assert!(
+        err.contains("<stdin>: prologue failed (exit status: 3)"),
+        "{err}"
+    );
+    assert!(!err.contains("block"), "{err}");
+
+    let err = stderr(&cogshell(dir.path(), &["-p", "exit 0", "-"], input));
+    assert!(err.contains("<stdin>: prologue exited early"), "{err}");
+}
+
+#[test]
+fn strict_mode_applies_to_blocks() {
+    let dir = tempfile::tempdir().unwrap();
+    for prog in [
+        "echo \"$UNSET_VAR\"",
+        "false; echo after",
+        "false | true; echo after",
+    ] {
+        let input = format!("[[[cogsh {prog} ]]]\n[[[end]]]\n");
+        let err = stderr(&cogshell(dir.path(), &["-"], input));
+        assert!(err.contains("block failed"), "{prog}: {err}");
+    }
+}
+
+#[test]
+fn block_env_vars() {
+    let dir = tempfile::tempdir().unwrap();
+    let prog =
+        "echo \"num=$COGSH_BLOCK_NUM line=$COGSH_BLOCK_LINE\"; cat \"$COGSH_BLOCK_OUTPUT_PREV\"";
+    let input =
+        format!("[[[cogsh {prog} ]]]\nold 1\n[[[end]]]\n\n[[[cogsh {prog} ]]]\nold 2\n[[[end]]]\n");
+    assert_eq!(
+        stdout(&cogshell(dir.path(), &["-"], input)),
+        format!(
+            "[[[cogsh {prog} ]]]\nnum=1 line=1\nold 1\n[[[end]]]\n\n[[[cogsh {prog} ]]]\nnum=2 line=5\nold 2\n[[[end]]]\n"
+        )
+    );
+}
+
+#[test]
+fn blocks_run_in_file_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("sub")).unwrap();
+    fs::write(dir.path().join("sub/sibling"), "from sibling\n").unwrap();
+    let path = dir.path().join("sub/doc.txt");
+    fs::write(&path, "[[[cogsh cat sibling ]]]\n[[[end]]]\n").unwrap();
+    stdout(&cogshell(dir.path(), &["sub/doc.txt"], ""));
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "[[[cogsh cat sibling ]]]\nfrom sibling\n[[[end]]]\n"
+    );
+}
+
+#[test]
+fn shell_state_not_shared_between_files() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("a.txt"), "[[[cogsh X=1 ]]]\n[[[end]]]\n").unwrap();
+    fs::write(
+        dir.path().join("b.txt"),
+        "[[[cogsh echo \"x=${X:-unset}\" ]]]\n[[[end]]]\n",
+    )
+    .unwrap();
+    stdout(&cogshell(dir.path(), &["a.txt", "b.txt"], ""));
+    assert_eq!(
+        fs::read_to_string(dir.path().join("b.txt")).unwrap(),
+        "[[[cogsh echo \"x=${X:-unset}\" ]]]\nx=unset\n[[[end]]]\n"
+    );
+}
+
+#[test]
+fn in_place_write_preserves_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("script.sh");
+    fs::write(&path, "[[[cogsh echo new ]]]\n[[[end]]]\n").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o751)).unwrap();
+    stdout(&cogshell(dir.path(), &["script.sh"], ""));
+    assert!(fs::read_to_string(&path).unwrap().contains("\nnew\n"));
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o751
+    );
+}
+
+#[test]
+fn blocks_do_not_consume_stdin() {
+    let dir = tempfile::tempdir().unwrap();
+    // the document itself comes from stdin; a block reading stdin must get nothing (not hang or eat input)
+    let input = "[[[cogsh cat; echo done ]]]\n[[[end]]]\ntail\n";
+    assert_eq!(
+        stdout(&cogshell(dir.path(), &["-"], input)),
+        "[[[cogsh cat; echo done ]]]\ndone\n[[[end]]]\ntail\n"
+    );
+}
+
+#[test]
+fn empty_output_clears_previous() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(
+        stdout(&cogshell(
+            dir.path(),
+            &["-"],
+            "[[[cogsh true ]]]\nold\n[[[end]]]\n"
+        )),
+        "[[[cogsh true ]]]\n[[[end]]]\n"
+    );
+}
+
+#[test]
+fn missing_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let o = cogshell(dir.path(), &["nope.txt"], "");
+    assert_eq!(o.status.code(), Some(1));
+    let err = String::from_utf8(o.stderr).unwrap();
+    assert!(err.contains("nope.txt: No such file or directory"), "{err}");
+}
