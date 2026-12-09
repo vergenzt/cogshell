@@ -14,17 +14,13 @@ use crate::parse::{Block, Checksum, File};
 
 const DRIVER: &str = include_str!("driver.sh");
 
-/// Run all blocks in the file and return the file's new content (borrowed from the original if there are no blocks)
-pub fn run<'f>(file: &'f File) -> Result<Cow<'f, [u8]>> {
+/// Run all blocks in the file (in a single shell process) and return the file's new content (borrowed from the
+/// original if there are no blocks)
+pub fn run_file_blocks<'f>(file: &'f File) -> Result<Cow<'f, [u8]>> {
     if file.blocks.is_empty() {
         return Ok(Cow::Borrowed(&file.content));
     }
-    let outputs = run_blocks(file)?;
-    Ok(Cow::Owned(render(file, &outputs)))
-}
 
-/// Run each block's program (in a single shell process) and collect its raw stdout
-fn run_blocks(file: &File) -> Result<Vec<Vec<u8>>> {
     let temp_dir = tempfile::Builder::new().prefix("cogshell-").tempdir()?;
     let temp_path = temp_dir.path();
     let write_temp = |name: &OsStr, content: &[u8]| -> io::Result<std::path::PathBuf> {
@@ -125,7 +121,7 @@ fn run_blocks(file: &File) -> Result<Vec<Vec<u8>>> {
             file.source
         )));
     }
-    Ok(outputs)
+    Ok(Cow::Owned(render(file, &outputs)))
 }
 
 /// Read lines until one consisting of exactly `terminator`. Returns `None` on EOF.

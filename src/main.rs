@@ -62,7 +62,7 @@ fn process_file(
         FileContext::new(source, config).map_err(|e| Error::msg(format!("{source_name}: {e}")))?;
     let file =
         File::parse(&ctx).map_err(|e| Error::Report(e.render(std::io::stderr().is_terminal())))?;
-    let new_content = execute::run(&file)?;
+    let new_content = execute::run_file_blocks(&file)?;
 
     match (output, &ctx.source) {
         (Some(out), _) => {
