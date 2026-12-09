@@ -1,0 +1,20 @@
+[package]
+name = "cogshell"
+version = "0.1.0"
+edition = "2024"
+description = "CogShell: Generate parts of files with shell scripts"
+authors = ["Tim Vergenz <vergenzt@gmail.com>"]
+license = "MIT"
+readme = "README.md"
+
+[dependencies]
+annotate-snippets = { version = "0.12.13", default-features = false }
+base64 = { version = "0.22.1", default-features = false, features = ["alloc"] }
+lexopt = "0.3.2"
+md5 = { version = "0.8.0", default-features = false }
+regex = { version = "1.12.3", default-features = false, features = ["std", "perf"] }
+tempfile = { version = "3.26.0", default-features = false }
+uuid = { version = "1.23.0", features = ["v4"], default-features = false }
+
+[dev-dependencies]
+yare = "3.0.0"

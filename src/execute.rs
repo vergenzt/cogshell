@@ -1,0 +1,227 @@
+use std::borrow::Cow;
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::io::{self, BufRead, BufReader};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use uuid::Uuid;
+
+use crate::args::io::FileOrStream;
+use crate::error::{Error, Result};
+use crate::parse::{Block, Checksum, File};
+
+const PROGRAM: &str = include_str!("program.sh");
+
+/// Run all blocks in the file and return the file's new content (borrowed from the original if there are no blocks)
+pub fn run<'f>(file: &'f File) -> Result<Cow<'f, [u8]>> {
+    if file.blocks.is_empty() {
+        return Ok(Cow::Borrowed(&file.content));
+    }
+    let outputs = run_blocks(file)?;
+    Ok(Cow::Owned(render(file, &outputs)))
+}
+
+/// Run each block's program (in a single shell process) and collect its raw stdout
+fn run_blocks(file: &File) -> Result<Vec<Vec<u8>>> {
+    let temp_dir = tempfile::Builder::new().prefix("cogshell-").tempdir()?;
+    let temp_path = temp_dir.path();
+    let write_temp = |name: &OsStr, content: &[u8]| -> io::Result<std::path::PathBuf> {
+        let path = temp_path.join(name);
+        fs::write(&path, content)?;
+        Ok(path)
+    };
+
+    // file extension of source (raw, without leading dot), so that previous-output files can be handled per type
+    let source_ext = match &file.source {
+        FileOrStream::File(path, _) => path.extension(),
+        FileOrStream::Stream(_) => None,
+    };
+
+    // nonces to figure out where output from one block ends and the next begins
+    let terminators: Vec<String> = file
+        .blocks
+        .iter()
+        .map(|_| format!("COGSH-END-{}", Uuid::new_v4().simple()))
+        .collect();
+
+    let mut cmd = Command::new("bash");
+    cmd.arg("-c").arg(PROGRAM);
+    cmd.arg(OsStr::from_bytes(file.source.name_bytes())); // make source also available as $0
+    cmd.args(&terminators); // passed as args rather than env to reduce visibility to block code
+
+    cmd.env("COGSH_SOURCE", OsStr::from_bytes(file.source.name_bytes()));
+    cmd.env("COGSH_TEMP_DIR", temp_path);
+    cmd.env("COGSH_NUM_BLOCKS", file.blocks.len().to_string());
+    if !file.config.prologue.is_empty() {
+        let mut prologue = file.config.prologue.join(&b'\n');
+        prologue.push(b'\n');
+        cmd.env(
+            "COGSH_PROLOGUE",
+            write_temp(OsStr::new("prologue.sh"), &prologue)?,
+        );
+    }
+
+    for (i0, block) in file.blocks.iter().enumerate() {
+        let i = i0 + 1; // 1-based indexing for var names
+        let start = block.markers.prog_beg.span.start;
+        let var = |name: &str| format!("COGSH_BLOCK_{name}_{i}");
+        cmd.env(var("LINE"), (start.line + 1).to_string());
+        cmd.env(var("COL"), (start.col + 1).to_string());
+        cmd.env(var("OFFSET"), start.offset.to_string());
+        cmd.env(
+            var("PROG"),
+            write_temp(OsStr::new(&format!("block_{i}.sh")), &block.prog)?,
+        );
+        cmd.env(var("OUTPUT_PFX"), OsStr::from_bytes(block.output_prefix));
+        let prev = &file.content[block.output_prev.clone()];
+        let mut prev_name = OsString::from(format!("output_prev_{i}"));
+        if let Some(ext) = source_ext {
+            prev_name.push(".");
+            prev_name.push(ext);
+        }
+        cmd.env(var("OUTPUT_PREV"), write_temp(&prev_name, prev)?);
+    }
+
+    // run in the directory containing the source file (if source is not stdin)
+    if let FileOrStream::File(path, _) = &file.source {
+        let parent = std::path::absolute(path)?.parent().map(Path::to_path_buf);
+        if let Some(parent) = parent {
+            cmd.current_dir(parent);
+        }
+    }
+
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| Error::msg(format!("failed to run bash: {e}")))?;
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+
+    let mut outputs = Vec::with_capacity(file.blocks.len());
+    for (block, terminator) in file.blocks.iter().zip(&terminators) {
+        match read_until_terminator(&mut reader, terminator.as_bytes())? {
+            Some(output) => outputs.push(output),
+            None => {
+                drop(reader);
+                let status = child.wait()?;
+                let loc = block.markers.prog_beg.span.start;
+                let reason = if status.success() {
+                    "exited early".to_string()
+                } else {
+                    format!("failed ({status})")
+                };
+                return Err(Error::msg(format!("{}:{loc}: block {reason}", file.source)));
+            }
+        }
+    }
+    drop(reader);
+    let status = child.wait()?;
+    if !status.success() {
+        return Err(Error::msg(format!(
+            "{}: cogshell driver failed ({status})",
+            file.source
+        )));
+    }
+    Ok(outputs)
+}
+
+/// Read lines until one consisting of exactly `terminator`. Returns `None` on EOF.
+///
+/// The driver prints "\n<terminator>\n" after each block, so the extra newline it adds is removed from the result.
+fn read_until_terminator(
+    reader: &mut impl BufRead,
+    terminator: &[u8],
+) -> io::Result<Option<Vec<u8>>> {
+    let mut output = Vec::new();
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if reader.read_until(b'\n', &mut line)? == 0 {
+            return Ok(None);
+        }
+        if line.strip_suffix(b"\n") == Some(terminator) {
+            let extra_newline = output.pop();
+            debug_assert_eq!(extra_newline, Some(b'\n'));
+            return Ok(Some(output));
+        }
+        output.extend_from_slice(&line);
+    }
+}
+
+/// Format a block's raw output for insertion into the file: prefix and suffix non-blank lines, and ensure the output
+/// ends with a newline (so the output end marker stays on its own line).
+fn format_output(raw: &[u8], prefix: &[u8], suffix: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(raw.len());
+    if raw.is_empty() {
+        return out;
+    }
+    let raw = raw.strip_suffix(b"\n").unwrap_or(raw);
+    for line in raw.split(|&b| b == b'\n') {
+        if !line.is_empty() {
+            out.extend_from_slice(prefix);
+            out.extend_from_slice(line);
+            out.extend_from_slice(suffix);
+        }
+        out.push(b'\n');
+    }
+    out
+}
+
+/// Splice the new block outputs into the file content
+fn render(file: &File, outputs: &[Vec<u8>]) -> Vec<u8> {
+    let content = &file.content;
+    let mut out = Vec::with_capacity(content.len());
+    let mut cursor = 0;
+    for (block, raw) in file.blocks.iter().zip(outputs) {
+        let Block {
+            output_prev,
+            markers,
+            end,
+            ..
+        } = block;
+        let generated = format_output(raw, block.output_prefix, &file.config.output_line_suffix);
+
+        // everything up to and including the program end marker's line
+        out.extend_from_slice(&content[cursor..output_prev.start]);
+        out.extend_from_slice(&generated);
+        // the output end marker's line, up to and including the marker
+        out.extend_from_slice(&content[output_prev.end..markers.outp_end.span.end.offset]);
+        if file.config.output_checksums {
+            out.extend_from_slice(Checksum::format(&generated).as_bytes());
+        }
+        // (any previous checksum is skipped, and dropped if checksums are not enabled)
+        cursor = *end;
+    }
+    out.extend_from_slice(&content[cursor..]);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminator_parsing() {
+        let mut r = &b"a\nb\n\nT1\nc\nT2\n\nT3\n"[..];
+        assert_eq!(
+            read_until_terminator(&mut r, b"T1").unwrap().unwrap(),
+            b"a\nb\n"
+        );
+        assert_eq!(read_until_terminator(&mut r, b"T2").unwrap().unwrap(), b"c");
+        assert_eq!(read_until_terminator(&mut r, b"T3").unwrap().unwrap(), b"");
+        assert_eq!(read_until_terminator(&mut r, b"T4").unwrap(), None);
+    }
+
+    #[test]
+    fn output_formatting() {
+        assert_eq!(format_output(b"", b"  ", b""), b"");
+        assert_eq!(format_output(b"a", b"  ", b""), b"  a\n");
+        assert_eq!(
+            format_output(b"a\n\nb\n", b"  ", b" #"),
+            b"  a #\n\n  b #\n"
+        );
+    }
+}

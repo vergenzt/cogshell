@@ -1,0 +1,101 @@
+use std::{
+    borrow::Cow,
+    ffi::OsString,
+    fmt::{self, Display},
+    fs::File,
+    io,
+    path::{Path, PathBuf},
+};
+
+// https://rust-lang.github.io/api-guidelines/future-proofing.html#sealed-traits-protect-against-downstream-implementations-c-sealed
+mod private {
+    pub trait SealedInOrOut {}
+    impl SealedInOrOut for super::In {}
+    impl SealedInOrOut for super::Out {}
+}
+
+#[derive(Debug, Clone)]
+pub struct In;
+
+#[derive(Debug, Clone)]
+pub struct Out;
+
+pub trait InOrOut: private::SealedInOrOut + Clone {
+    type IOBox;
+    fn inst() -> Self;
+    const STREAM_LABEL: &'static str;
+    fn open_stream() -> Self::IOBox;
+    fn open_file(file: &Path) -> io::Result<Self::IOBox>;
+}
+
+macro_rules! impl_in_or_out {
+    ($struct:path, $rw:path, $streamname:ident, $openfile:path) => {
+        impl InOrOut for $struct {
+            type IOBox = Box<dyn $rw>;
+            fn inst() -> Self {
+                $struct
+            }
+            const STREAM_LABEL: &'static str = concat!("<", stringify!($streamname), ">");
+            fn open_stream() -> Self::IOBox {
+                Box::new(io::$streamname())
+            }
+            fn open_file(file: &Path) -> io::Result<Self::IOBox> {
+                Ok(Box::new($openfile(file)?))
+            }
+        }
+    };
+}
+
+impl_in_or_out!(In, io::Read, stdin, File::open);
+impl_in_or_out!(Out, io::Write, stdout, File::create);
+
+/// Represents an argument which can be either a file path or "-" for stdin/stdout.
+/// The generic parameter `IO` is bound by `InOrOut` to be either `::In` or `::Out`.
+#[derive(Debug, Clone)]
+pub enum FileOrStream<IO: InOrOut> {
+    File(PathBuf, IO),
+    Stream(IO),
+}
+
+impl<IO: InOrOut> FileOrStream<IO> {
+    /// Get a name for this stream suitable for display
+    pub fn display_name(&self) -> Cow<'_, str> {
+        match self {
+            Self::File(path, _) => path.to_string_lossy(),
+            Self::Stream(_) => Cow::Borrowed(IO::STREAM_LABEL),
+        }
+    }
+
+    /// Get the raw bytes of this stream's name (e.g. for an env var value)
+    pub fn name_bytes(&self) -> &[u8] {
+        match self {
+            Self::File(path, _) => path.as_os_str().as_encoded_bytes(),
+            Self::Stream(_) => IO::STREAM_LABEL.as_bytes(),
+        }
+    }
+
+    /// Get a handle to read/write the input/output
+    pub fn open(&self) -> io::Result<IO::IOBox> {
+        match self {
+            Self::File(path, _) => IO::open_file(path),
+            Self::Stream(_) => Ok(IO::open_stream()),
+        }
+    }
+}
+
+impl<IO: InOrOut> From<OsString> for FileOrStream<IO> {
+    /// Convert "-" into stdin or stdout, depending on stream type
+    fn from(s: OsString) -> Self {
+        if s == "-" {
+            Self::Stream(IO::inst())
+        } else {
+            Self::File(PathBuf::from(s), IO::inst())
+        }
+    }
+}
+
+impl<IO: InOrOut> Display for FileOrStream<IO> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.display_name())
+    }
+}
