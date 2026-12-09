@@ -4,6 +4,10 @@ Embed generated content inside other files using shell scripts.
 
 Directly inspired by @nedbat's [`cog`](https://github.com/nedbat/cog), but rewritten from the ground up, and focused on executing shell script snippets instead of Python.
 
+## LLM Disclosure
+
+The idea for this tool, its architecture, and the initial draft of its implementation were of full human origin, but implementation languished for a while. LLM assistance was then used to finish off implementation, fix bugs, and refactor elements of it.
+
 ## Usage
 
 <!--{{{cogsh
