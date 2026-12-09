@@ -40,13 +40,13 @@ impl Default for MarkerConfig {
     }
 }
 
-impl FromStr for MarkerConfig {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
+impl MarkerConfig {
+    /// Parse whitespace-separated markers, which may be in any ASCII-compatible encoding
+    pub fn from_bytes(s: &[u8]) -> Result<Self, String> {
         let parts: Vec<Vec<u8>> = s
-            .split_ascii_whitespace()
-            .map(|p| p.as_bytes().to_vec())
+            .split(u8::is_ascii_whitespace)
+            .filter(|p| !p.is_empty())
+            .map(<[u8]>::to_vec)
             .collect();
         match <[Vec<u8>; 3]>::try_from(parts) {
             Ok(arr) => Self::new(arr),
@@ -55,6 +55,14 @@ impl FromStr for MarkerConfig {
                 parts.len()
             )),
         }
+    }
+}
+
+impl FromStr for MarkerConfig {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::from_bytes(s.as_bytes())
     }
 }
 
@@ -116,5 +124,13 @@ mod tests {
         assert!("a b".parse::<MarkerConfig>().is_err());
         assert!("a b c d".parse::<MarkerConfig>().is_err());
         assert!("a b a".parse::<MarkerConfig>().is_err());
+    }
+
+    #[test]
+    fn non_utf8_markers() {
+        let m = MarkerConfig::from_bytes(b" <\xff\t>>\n<<end>> ").unwrap();
+        assert_eq!(m[0], b"<\xff");
+        assert_eq!(m[1], b">>");
+        assert_eq!(m[2], b"<<end>>");
     }
 }

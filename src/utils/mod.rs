@@ -3,17 +3,18 @@ use std::borrow::Borrow;
 #[cfg(test)]
 mod mod_test;
 
-/// Longest common prefix of the given lines. If the byte-wise common prefix ends in the middle of a UTF-8 character,
-/// it is shortened to end on a character boundary.
+/// Longest common prefix of the given lines, consisting only of ASCII bytes. (Restricting to ASCII means the prefix
+/// can never end partway through a multi-byte character, whatever the file's encoding.)
 ///
-/// Returns `None` if there are no lines; a single line is its own common prefix.
-pub fn common_prefix_of_chars<'a, Iter, Item>(lines: Iter) -> Option<&'a [u8]>
+/// Returns `None` if there are no lines; for a single line, returns its leading ASCII bytes.
+pub fn common_ascii_prefix<'a, Iter, Item>(lines: Iter) -> Option<&'a [u8]>
 where
     Item: Borrow<&'a [u8]>,
     Iter: IntoIterator<Item = Item>,
 {
     let mut lines = lines.into_iter();
-    let mut comm_pfx: &'a [u8] = lines.next()?.borrow();
+    let first: &'a [u8] = lines.next()?.borrow();
+    let mut comm_pfx = &first[..first.iter().take_while(|c| c.is_ascii()).count()];
     for line in lines {
         let in_common = comm_pfx
             .iter()
@@ -21,12 +22,6 @@ where
             .take_while(|(c1, c2)| c1 == c2)
             .count();
         comm_pfx = &comm_pfx[..in_common];
-    }
-    // don't split a multi-byte UTF-8 character (but tolerate non-UTF-8 content elsewhere)
-    if let Err(e) = std::str::from_utf8(comm_pfx)
-        && e.error_len().is_none()
-    {
-        comm_pfx = &comm_pfx[..e.valid_up_to()];
     }
     Some(comm_pfx)
 }

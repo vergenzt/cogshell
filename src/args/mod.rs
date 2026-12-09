@@ -59,7 +59,11 @@ fn parse(mut parser: lexopt::Parser) -> Result<Command, lexopt::Error> {
             Short('p') | Long("prologue") => prologue.push(parser.value()?.into_encoded_bytes()),
             Short('c') | Long("checksum") => checksum = true,
             Short('s') | Long("suffix") => suffix = parser.value()?.into_encoded_bytes(),
-            Long("markers") => markers = parser.value()?.parse()?,
+            Long("markers") => {
+                let value = parser.value()?;
+                markers = MarkerConfig::from_bytes(value.as_encoded_bytes())
+                    .map_err(|e| format!("invalid value {value:?} for '--markers': {e}"))?;
+            }
             Short('h') | Long("help") => return Ok(Command::Help),
             Short('V') | Long("version") => return Ok(Command::Version),
             Value(file) => files.push(file.into()),

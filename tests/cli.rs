@@ -1,11 +1,12 @@
 //! End-to-end tests running the compiled binary
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
-fn cogshell(dir: &Path, args: &[&str], stdin: &str) -> Output {
+fn cogshell(dir: &Path, args: &[impl AsRef<OsStr>], stdin: impl AsRef<[u8]>) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_cogshell"))
         .args(args)
         .current_dir(dir)
@@ -18,7 +19,7 @@ fn cogshell(dir: &Path, args: &[&str], stdin: &str) -> Output {
         .stdin
         .take()
         .unwrap()
-        .write_all(stdin.as_bytes())
+        .write_all(stdin.as_ref())
         .unwrap();
     child.wait_with_output().unwrap()
 }
@@ -108,11 +109,7 @@ fn checksums() {
         "[[[cogsh echo a ]]]\na\n[[[end]]]\n"
     );
     // edited output is detected
-    let err = stderr(&cogshell(
-        dir.path(),
-        &["-"],
-        &out.replace("\na\n", "\nb\n"),
-    ));
+    let err = stderr(&cogshell(dir.path(), &["-"], out.replace("\na\n", "\nb\n")));
     assert!(err.contains("generated output has been edited"), "{err}");
 }
 
@@ -183,4 +180,86 @@ fn unchanged_file_not_rewritten() {
     let before = fs::metadata(&path).unwrap().modified().unwrap();
     stdout(&cogshell(dir.path(), &["plain.txt"], ""));
     assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), before);
+}
+
+/// Build a byte string from parts, for mixing raw (non-UTF-8) bytes with text
+fn bytes(parts: &[&[u8]]) -> Vec<u8> {
+    parts.concat()
+}
+
+#[test]
+fn non_utf8_content_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    // Latin-1 text throughout, an ASCII comment prefix to strip, and non-UTF-8 output from the block
+    let input = bytes(&[
+        b"caf\xe9\n# [[[cogsh\n# printf 'na\\xefve\\n'\n# ]]]\nold \xff\n# [[[end]]]\n\xe9t\xe9\n",
+    ]);
+    let o = cogshell(dir.path(), &["-"], &input);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(
+        o.stdout,
+        bytes(&[b"caf\xe9\n# [[[cogsh\n# printf 'na\\xefve\\n'\n# ]]]\nna\xefve\n# [[[end]]]\n\xe9t\xe9\n"]),
+    );
+}
+
+#[test]
+fn non_ascii_comment_prefix_not_stripped() {
+    let dir = tempfile::tempdir().unwrap();
+    // only ASCII prefixes are stripped, so the Latin-1 section sign ("\xa7") reaches bash as part of the command
+    let input = b"\xa7 [[[cogsh\n\xa7 echo hi\n\xa7 ]]]\n\xa7 [[[end]]]\n";
+    let err = String::from_utf8_lossy(&cogshell(dir.path(), &["-"], input).stderr).into_owned();
+    assert!(err.contains("command not found"), "{err}");
+    assert!(err.contains("block failed"), "{err}");
+}
+
+#[test]
+fn non_utf8_markers() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = tempfile::tempdir().unwrap();
+    let markers = OsStr::from_bytes(b"<\xff >\xff <end\xff>");
+    let o = cogshell(
+        dir.path(),
+        &[OsStr::new("--markers"), markers, OsStr::new("-")],
+        b"<\xff echo x >\xff\n<end\xff>\n",
+    );
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(o.stdout, b"<\xff echo x >\xff\nx\n<end\xff>\n");
+}
+
+#[test]
+fn parse_error_snippet_with_non_utf8_content() {
+    let dir = tempfile::tempdir().unwrap();
+    let err = stderr(&cogshell(
+        dir.path(),
+        &["-"],
+        b"\xff\n[[[cogsh\n[[[end]]]\n",
+    ));
+    assert!(err.contains("unexpected output end marker"), "{err}");
+    // the full snippet is rendered, not just the one-line fallback message
+    assert!(err.contains("--> <stdin>:3:1"), "{err}");
+    assert!(err.contains("program start marker here"), "{err}");
+}
+
+/// Non-UTF-8 filenames can't be created on macOS (APFS rejects them), so these only run on Linux
+#[cfg(target_os = "linux")]
+#[test]
+fn non_utf8_filename_and_extension() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = tempfile::tempdir().unwrap();
+    let name = OsStr::from_bytes(b"f\xff.t\xfe");
+    let path = dir.path().join(name);
+    fs::write(
+        &path,
+        "[[[cogsh\nprintf %s \"$COGSH_SOURCE\" | od -An -tx1 | tr -d ' \\n'; echo\nbasename \"$COGSH_BLOCK_OUTPUT_PREV\" | od -An -tx1 | tr -d ' \\n'; echo\n]]]\n[[[end]]]\n",
+    )
+    .unwrap();
+    stdout(&cogshell(dir.path(), &[name], ""));
+    let out = fs::read_to_string(&path).unwrap();
+    // "f\xff.t\xfe"
+    assert!(out.contains("\n66ff2e74fe\n"), "{out}");
+    // "output_prev_1.t\xfe"
+    assert!(
+        out.contains("\n6f75747075745f707265765f312e74fe\n"),
+        "{out}"
+    );
 }

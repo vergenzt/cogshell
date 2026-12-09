@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::ops::Range;
 
 use annotate_snippets::{Annotation, AnnotationKind, Level, Renderer, Snippet};
@@ -93,12 +94,15 @@ impl ParseError<'_> {
         let (title, (primary, primary_label), context) = self.describe();
         let path = self.ctx.source.display_name().into_owned();
 
-        // annotate-snippets needs a str whose byte offsets match ours; fall back to a one-line message if the
-        // content isn't valid UTF-8
-        let Ok(source) = std::str::from_utf8(&self.ctx.content) else {
+        // annotate-snippets needs a str whose byte offsets match ours; fall back to a one-line message if any span
+        // doesn't land on a char boundary (possible if a non-UTF-8 marker matched inside a multi-byte character)
+        let source = utf8_preserving_offsets(&self.ctx.content);
+        let on_boundary =
+            |r: &Range<usize>| source.is_char_boundary(r.start) && source.is_char_boundary(r.end);
+        if !(on_boundary(&primary) && context.iter().all(|(r, _)| on_boundary(r))) {
             let loc = self.ctx.lines.loc(primary.start);
             return format!("error: {path}:{loc}: {title}");
-        };
+        }
 
         let annotations =
             std::iter::once(AnnotationKind::Primary.span(primary).label(primary_label)).chain(
@@ -116,5 +120,31 @@ impl ParseError<'_> {
             Renderer::plain()
         };
         renderer.render(&[report])
+    }
+}
+
+/// Decode content as UTF-8, replacing each invalid byte with `?` so that byte offsets are unchanged
+fn utf8_preserving_offsets(content: &[u8]) -> Cow<'_, str> {
+    if let Ok(s) = std::str::from_utf8(content) {
+        return Cow::Borrowed(s);
+    }
+    let mut out = String::with_capacity(content.len());
+    for chunk in content.utf8_chunks() {
+        out.push_str(chunk.valid());
+        out.extend(std::iter::repeat_n('?', chunk.invalid().len()));
+    }
+    Cow::Owned(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn placeholders_preserve_offsets() {
+        let content = b"a\xff\xfe\xc3\xa9\xc3b";
+        let s = utf8_preserving_offsets(content);
+        assert_eq!(s, "a??\u{e9}?b");
+        assert_eq!(s.len(), content.len());
     }
 }

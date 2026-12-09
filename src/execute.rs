@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, BufRead, BufReader};
 use std::os::unix::ffi::OsStrExt;
@@ -27,20 +27,17 @@ pub fn run<'f>(file: &'f File) -> Result<Cow<'f, [u8]>> {
 fn run_blocks(file: &File) -> Result<Vec<Vec<u8>>> {
     let temp_dir = tempfile::Builder::new().prefix("cogshell-").tempdir()?;
     let temp_path = temp_dir.path();
-    let write_temp = |name: &str, content: &[u8]| -> io::Result<std::path::PathBuf> {
+    let write_temp = |name: &OsStr, content: &[u8]| -> io::Result<std::path::PathBuf> {
         let path = temp_path.join(name);
         fs::write(&path, content)?;
         Ok(path)
     };
 
-    // file extension of source (with leading dot), so that previous-output files can be handled per type
+    // file extension of source (raw, without leading dot), so that previous-output files can be handled per type
     let source_ext = match &file.source {
-        FileOrStream::File(path, _) => path
-            .extension()
-            .map(|e| format!(".{}", e.to_string_lossy())),
+        FileOrStream::File(path, _) => path.extension(),
         FileOrStream::Stream(_) => None,
-    }
-    .unwrap_or_default();
+    };
 
     // nonces to figure out where output from one block ends and the next begins
     let terminators: Vec<String> = file
@@ -60,7 +57,10 @@ fn run_blocks(file: &File) -> Result<Vec<Vec<u8>>> {
     if !file.config.prologue.is_empty() {
         let mut prologue = file.config.prologue.join(&b'\n');
         prologue.push(b'\n');
-        cmd.env("COGSH_PROLOGUE", write_temp("prologue.sh", &prologue)?);
+        cmd.env(
+            "COGSH_PROLOGUE",
+            write_temp(OsStr::new("prologue.sh"), &prologue)?,
+        );
     }
 
     for (i0, block) in file.blocks.iter().enumerate() {
@@ -72,14 +72,16 @@ fn run_blocks(file: &File) -> Result<Vec<Vec<u8>>> {
         cmd.env(var("OFFSET"), start.offset.to_string());
         cmd.env(
             var("PROG"),
-            write_temp(&format!("block_{i}.sh"), &block.prog)?,
+            write_temp(OsStr::new(&format!("block_{i}.sh")), &block.prog)?,
         );
         cmd.env(var("OUTPUT_PFX"), OsStr::from_bytes(block.output_prefix));
         let prev = &file.content[block.output_prev.clone()];
-        cmd.env(
-            var("OUTPUT_PREV"),
-            write_temp(&format!("output_prev_{i}{source_ext}"), prev)?,
-        );
+        let mut prev_name = OsString::from(format!("output_prev_{i}"));
+        if let Some(ext) = source_ext {
+            prev_name.push(".");
+            prev_name.push(ext);
+        }
+        cmd.env(var("OUTPUT_PREV"), write_temp(&prev_name, prev)?);
     }
 
     // run in the directory containing the source file (if source is not stdin)

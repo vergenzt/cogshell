@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use crate::{
     parse::{Checksum, FileContext, MarkerInst, ParseErrorKind},
-    utils::{common_prefix_of_chars, is_blank, leading_whitespace},
+    utils::{common_ascii_prefix, is_blank, leading_whitespace},
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -51,7 +51,7 @@ impl<'a> Block<'a> {
 
         // prefix output lines with the whitespace that the marker lines are indented by
         // https://github.com/nedbat/cog/blob/05842d65800458b1a18eba89770d8cb705cb503a/cogapp/cogapp.py#L57-L58
-        let output_prefix = common_prefix_of_chars([
+        let output_prefix = common_ascii_prefix([
             leading_whitespace(start_line),
             leading_whitespace(end_line_text),
         ])
@@ -72,7 +72,7 @@ impl<'a> Block<'a> {
             ];
             let nonblank_middle = middle.iter().copied().filter(|l| !is_blank(l));
             let strip_pfx =
-                common_prefix_of_chars(marker_lines.into_iter().chain(nonblank_middle)).unwrap();
+                common_ascii_prefix(marker_lines.into_iter().chain(nonblank_middle)).unwrap();
             let strip = |l: &'a [u8]| l.strip_prefix(strip_pfx).unwrap_or(b"");
 
             // code on the marker lines themselves (after the start marker / before the end marker)
@@ -90,7 +90,7 @@ impl<'a> Block<'a> {
                 .iter()
                 .filter(|l| !is_blank(l))
                 .map(|l| leading_whitespace(l));
-            let indent = common_prefix_of_chars(indents).unwrap_or(b"");
+            let indent = common_ascii_prefix(indents).unwrap_or(b"");
             let body = body
                 .into_iter()
                 .map(|l| l.strip_prefix(indent).unwrap_or(l.trim_ascii_start()));
