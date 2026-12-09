@@ -9,14 +9,31 @@ use std::fs;
 use std::io::{IsTerminal, Write};
 use std::process::ExitCode;
 
-use args::Args;
 use args::io::{FileOrStream, In, Out};
+use args::{Args, Command};
 use config::Config;
 use error::{Error, Result};
 use parse::{File, FileContext};
 
 pub fn main() -> ExitCode {
-    let args = args::args().run();
+    let args = match args::parse_env() {
+        Ok(Command::Run(args)) => args,
+        Ok(Command::Help) => {
+            print!("{}", args::HELP);
+            return ExitCode::SUCCESS;
+        }
+        Ok(Command::Version) => {
+            println!("cogshell {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        Err(e) => {
+            eprintln!(
+                "error: {e}\n\n{}\n\nFor more information, try '--help'.",
+                args::USAGE
+            );
+            return ExitCode::from(2);
+        }
+    };
     match run(args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

@@ -6,33 +6,53 @@ Directly inspired by @nedbat's [`cog`](https://github.com/nedbat/cog), but rewri
 
 ## Usage
 
-<!--[[[cogsh
+<!--{{{cogsh
 echo '```'
 cargo run -q -- --help
 echo '```'
-]]]-->
+}}}-->
 ```
 CogShell: Generate parts of files with shell scripts
 
-Usage: cogshell [-o=OUTNAME] [-p=PROLOGUE]... [-c] [-s=SUFFIX] [--markers=<'START END END-OUTPUT'>]
-FILE...
+Usage: cogshell [OPTIONS] FILE...
 
-Available positional items:
-    FILE                     Files to process ("-" for stdin)
+Runs the shell code embedded in each FILE, and replaces the previous output of
+each block with the new output. Each FILE is modified in place unless --output
+is given; "-" reads from stdin and writes to stdout.
 
-Available options:
-    -o, --output=OUTNAME     Write the output to OUTNAME ("-" for stdout) instead of modifying FILE
-                             in place
-    -p, --prologue=PROLOGUE  Shell code run once per file (in the same shell) before the first
-                             block. May be repeated.
-    -c, --checksum           Append a checksum after each output end marker, to detect manual edits
-                             to generated output
-    -s, --suffix=SUFFIX      Append SUFFIX to each non-blank line of generated output
-        --markers=<'START END END-OUTPUT'>  The three markers delimiting CogShell blocks, separated
-                             by spaces: program start, program end, and output end
-                             [default: [[[cogsh ]]] [[[end]]]]
-    -h, --help               Prints help information
-    -V, --version            Prints version information
+Arguments:
+  FILE...                  Files to process ("-" for stdin)
 
+Options:
+  -o, --output OUTNAME     Write output to OUTNAME ("-" for stdout) instead of
+                           modifying FILE in place. Requires a single FILE.
+  -p, --prologue CODE      Shell code to run once per file, before the first
+                           block. May be repeated.
+  -c, --checksum           Append a checksum after each output end marker, to
+                           detect manual edits to generated output
+  -s, --suffix SUFFIX      Append SUFFIX to each non-blank line of output
+      --markers MARKERS    The program start, program end, and output end
+                           markers, separated by spaces
+                           [default: '[[[cogsh ]]] [[[end]]]']
+  -h, --help               Print help
+  -V, --version            Print version
+
+Blocks:
+  All blocks in a file run in order, in a single bash shell, from the file's
+  directory. A block's stdout replaces the lines between its program end and
+  output end markers. For example:
+
+    <!--[[[cogsh
+    for n in 1 2; do echo "- item $n"; done
+    ]]]-->
+    - item 1
+    - item 2
+    <!--[[[end]]]-->
+
+  Blocks can read these environment variables:
+    COGSH_SOURCE             Path of the file being processed
+    COGSH_BLOCK_NUM          Index of the current block (starting at 1)
+    COGSH_BLOCK_LINE         Line number of the block's program start marker
+    COGSH_BLOCK_OUTPUT_PREV  Path to a file containing the block's previous output
 ```
-<!--[[[end]]]-->
+<!--{{{end}}}-->

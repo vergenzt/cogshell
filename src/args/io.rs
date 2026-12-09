@@ -1,11 +1,10 @@
 use std::{
     borrow::Cow,
-    convert::Infallible,
+    ffi::OsString,
     fmt::{self, Display},
     fs::File,
     io,
     path::{Path, PathBuf},
-    str::FromStr,
 };
 
 // https://rust-lang.github.io/api-guidelines/future-proofing.html#sealed-traits-protect-against-downstream-implementations-c-sealed
@@ -84,16 +83,14 @@ impl<IO: InOrOut> FileOrStream<IO> {
     }
 }
 
-impl<IO: InOrOut> FromStr for FileOrStream<IO> {
-    type Err = Infallible;
-
+impl<IO: InOrOut> From<OsString> for FileOrStream<IO> {
     /// Convert "-" into stdin or stdout, depending on stream type
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Ok(if s == "-" {
+    fn from(s: OsString) -> Self {
+        if s == "-" {
             Self::Stream(IO::inst())
         } else {
             Self::File(PathBuf::from(s), IO::inst())
-        })
+        }
     }
 }
 
