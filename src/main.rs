@@ -44,20 +44,6 @@ pub fn main() -> ExitCode {
 }
 
 fn run(args: Args) -> Result<()> {
-    if args.output.is_some() && args.files.len() > 1 {
-        return Err(Error::msg(
-            "--output can only be used with a single input FILE",
-        ));
-    }
-    let num_stdin = args
-        .files
-        .iter()
-        .filter(|f| matches!(f, FileOrStream::Stream(_)))
-        .count();
-    if num_stdin > 1 {
-        return Err(Error::msg("stdin (\"-\") can only be given once"));
-    }
-
     let config = Config::from(&args);
     for source in args.files {
         process_file(source, &config, args.output.as_ref())?;

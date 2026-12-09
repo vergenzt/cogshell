@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, BufRead, BufReader};
@@ -13,13 +14,13 @@ use crate::parse::{Block, Checksum, File};
 
 const PROGRAM: &str = include_str!("program.sh");
 
-/// Run all blocks in the file and return the file's new content
-pub fn run(file: &File) -> Result<Vec<u8>> {
+/// Run all blocks in the file and return the file's new content (borrowed from the original if there are no blocks)
+pub fn run<'f>(file: &'f File) -> Result<Cow<'f, [u8]>> {
     if file.blocks.is_empty() {
-        return Ok(file.content.clone());
+        return Ok(Cow::Borrowed(&file.content));
     }
     let outputs = run_blocks(file)?;
-    Ok(render(file, &outputs))
+    Ok(Cow::Owned(render(file, &outputs)))
 }
 
 /// Run each block's program (in a single shell process) and collect its raw stdout

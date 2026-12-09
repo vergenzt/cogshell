@@ -70,6 +70,16 @@ fn parse(mut parser: lexopt::Parser) -> Result<Command, lexopt::Error> {
     if files.is_empty() {
         return Err("at least one FILE is required".into());
     }
+    if output.is_some() && files.len() > 1 {
+        return Err("--output can only be used with a single FILE".into());
+    }
+    let num_stdin = files
+        .iter()
+        .filter(|f| matches!(f, FileOrStream::Stream(_)))
+        .count();
+    if num_stdin > 1 {
+        return Err("stdin (\"-\") can only be given once".into());
+    }
 
     Ok(Command::Run(Args {
         output,
@@ -123,15 +133,18 @@ mod tests {
             "--markers",
             "<< >> <<end>>",
             "a.md",
-            "-",
-            "--",
-            "-weird-name",
         ]);
         assert_eq!(a.output.unwrap().to_string(), "out.md");
         assert_eq!(a.prologue, vec![b"A=1".to_vec(), b"B=2".to_vec()]);
         assert!(a.checksum);
         assert_eq!(a.suffix, b" #");
         assert_eq!(a.markers.to_string(), "<< >> <<end>>");
+        assert_eq!(a.files.len(), 1);
+    }
+
+    #[test]
+    fn multiple_files() {
+        let a = run_args(&["a.md", "-", "--", "-weird-name"]);
         let files: Vec<_> = a.files.iter().map(|f| f.to_string()).collect();
         assert_eq!(files, ["a.md", "<stdin>", "-weird-name"]);
     }
@@ -149,6 +162,11 @@ mod tests {
         assert!(err(&["--bogus", "x"]).contains("--bogus"));
         assert!(err(&["x", "-o"]).contains("missing argument"));
         assert!(err(&["--markers", "a b", "x"]).contains("expected exactly 3"));
+        assert_eq!(
+            err(&["-o", "out", "a", "b"]),
+            "--output can only be used with a single FILE"
+        );
+        assert_eq!(err(&["-", "-"]), "stdin (\"-\") can only be given once");
     }
 
     #[test]
