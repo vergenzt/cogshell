@@ -12,7 +12,15 @@ The idea for this tool, its architecture, and the initial draft of its implement
 
 <!--{{{cogsh
 echo '```'
-cargo run -q -- --help
+HERE="$COGSH_SOURCE"
+THERE=src/args/help.txt
+if test "$HERE" -nt "$THERE"; then
+  echo "$HERE newer; syncing back to $THERE" >&2
+  cat "$COGSH_BLOCK_OUTPUT_PREV" | tail -n+2 | head -n-1 | tee "$THERE"
+else
+  echo "$THERE newer; syncing back to $HERE" >&2
+  cat src/args/help.txt
+fi
 echo '```'
 }}}-->
 ```
