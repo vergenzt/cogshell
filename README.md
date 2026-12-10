@@ -2,11 +2,11 @@
 
 Embed generated content inside other files using shell scripts.
 
-Directly inspired by [@nedbat](https://github.com/nedbat)'s [`cog`](https://github.com/nedbat/cog), but rewritten from the ground up, and focused on executing shell script snippets instead of Python.
+Directly inspired by [@nedbat](https://github.com/nedbat)'s [`cog`](https://github.com/nedbat/cog), but rewritten from the ground up to focus on Bash instead of Python.
 
-## LLM Disclosure
+### LLM Disclosure
 
-The idea for this tool, its architecture, and the initial draft of its implementation were of full human origin, but implementation languished for a while. LLM assistance was then used to finish off implementation, fix bugs, and refactor elements of it.
+The idea for this tool, its architecture, and the initial draft of its implementation were fully human-written. LLM assistance has since been used to finish off implementation, fix bugs, and refactor elements of it. Its design and direction are fully human-owned though, and all code going into this tool is either written or reviewed by me.
 
 ## Usage
 
