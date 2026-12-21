@@ -19,12 +19,13 @@ fi
 printf '\n%s\n' "$__cogsh_prologue_terminator"
 
 for ((__cogsh_i = 1; __cogsh_i <= COGSH_NUM_BLOCKS; __cogsh_i++)); do
-  for __cogsh_var in PROG LINE COL OFFSET OUTPUT_PFX OUTPUT_PREV; do
-    __cogsh_src="COGSH_BLOCK_${__cogsh_var}_${__cogsh_i}"
-    export "COGSH_BLOCK_${__cogsh_var}=${!__cogsh_src}"
+  for __cogsh_var in PROG_START PREV_OUTPUT_START PREV_OUTPUT_END PREV_OUTPUT; do
+    __cogsh_src="COGSH_${__cogsh_var}_${__cogsh_i}"
+    export "COGSH_${__cogsh_var}=${!__cogsh_src}"
   done
-  export COGSH_BLOCK_NUM=$__cogsh_i
+  export COGSH_PROG_IDX=$__cogsh_i
 
-  source "$COGSH_BLOCK_PROG"
+  __cogsh_prog_file="COGSH_PROG_FILE_${__cogsh_i}"
+  source "${!__cogsh_prog_file}"
   printf '\n%s\n' "${__cogsh_terminators[__cogsh_i - 1]}"
 done

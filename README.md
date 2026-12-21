@@ -12,11 +12,11 @@ The idea for this tool, its architecture, and the initial draft of its implement
 
 <!--{{{cogsh
 echo '```'
-HERE="$COGSH_SOURCE"
+HERE="$COGSH_FILE"
 THERE=src/args/help.txt
 if test "$HERE" -nt "$THERE"; then
   echo "$HERE newer; syncing back to $THERE" >&2
-  cat "$COGSH_BLOCK_OUTPUT_PREV" | tail -n+2 | head -n-1 | tee "$THERE"
+  cat "$COGSH_PREV_OUTPUT" | tail -n+2 | head -n-1 | tee "$THERE"
 else
   echo "$THERE newer; syncing back to $HERE" >&2
   cat src/args/help.txt
@@ -28,52 +28,91 @@ CogShell: Generate parts of files with shell scripts
 
 Usage: cogshell [OPTIONS] FILE...
 
-Runs the shell code embedded in each FILE, and replaces the previous output of
-each block with the new output. Each FILE is modified in place unless --output
-is given; "-" reads from stdin and writes to stdout.
+Runs cogshell Bash code blocks embedded in each FILE, and replaces the previous output
+of each block with the new output. Each FILE is modified atomically in place; "-" reads
+from stdin and writes to stdout.
 
 Arguments:
   FILE...                  Files to process ("-" for stdin)
 
 Options:
-  -o, --output OUTNAME     Write output to OUTNAME ("-" for stdout) instead of
-                           modifying FILE in place. Requires a single FILE.
-  -p, --prologue CODE      Shell code to run once per file, before the first
-                           block. May be repeated.
-  -c, --checksum           Append a checksum after each output end marker, to
-                           detect manual edits to generated output
-  -s, --suffix SUFFIX      Append SUFFIX to each non-blank line of output
-      --markers MARKERS    The program start, program end, and output end
-                           markers, separated by spaces
-                           [default: '[[[cogsh ]]] [[[end]]]']
-      --check              Don't modify any files; instead, list the files that
-                           would change and exit with status 5 if there are any.
-                           Blocks are still run, so their side effects still
-                           happen. Can't be used with --output.
-      --diff               With --check, show a diff of each file that would
-                           change, by running the bash command $COGSHELL_DIFF
-                           (default: 'git diff --no-index --') with the current
-                           and new file paths appended
   -h, --help               Print help
   -V, --version            Print version
+  -o, --output OUTNAME     Write output to OUTNAME ("-" for stdout) instead of
+                           modifying FILE in place. Requires a single input FILE.
+  -p, --prologue CODE      Line(s) of code to run once per file before the first
+                           block (e.g. "source helpers.sh"). May be repeated.
+  -s, --suffix SUFFIX      Append SUFFIX to each non-blank line of output
+  -M, --markers MARKERS    The program start, program end, and output end markers,
+                           separated by spaces. Markers may not be prefixes of each
+                           other. (default: '[[[cogsh ]]] [[[end]]]')
+  -C, --no-checksums       By default, cogshell emits a checksum after each output
+                           end marker to detect manual edits to generated output. The
+                           -C/--no-checksums flag tells it not to do that.
+  -f, --force, --no-validate-checksums
+                           By default, cogshell validates any existing post-output-end
+                           checksums against the preceding output and raises an error
+                           if they don't match (indicating manual edits have been made
+                           to the output which would be clobbered). This makes checksum
+                           validation failures not raise an error, but they still emit
+                           warnings to stderr.
+  -e, --exit-code          Exit nonzero if any files change (or would change,
+                           with --no-write).
+  -W, --no-write           Execute cogshell code blocks, but do not write output back to
+                           files. Any side effects of the code blocks still happen.
+      --check              Shortcut for --exit-code --no-write.
+  -l, --list-changed       Write the name of each file whose contents changed to stdout.
+  -d, --diff[=DIFF]        Write a diff for each changed file to stdout. Incompatible
+                           with --list-changed. Optionally, provide a custom diff
+                           command DIFF, a Bash string to which current and new file
+                           path args are appended.
+                           (default command: 'git diff --no-index --')
 
 Blocks:
-  All blocks in a file run in order, in a single bash shell, from the file's
-  directory, with 'set -euo pipefail' in effect (so a failing command or an
-  unset variable fails the block). A block's stdout replaces the lines between
-  its program end and output end markers. For example:
 
-    <!--[[[cogsh
-    for n in 1 2; do echo "- item $n"; done
-    ]]]-->
-    - item 1
-    - item 2
-    <!--[[[end]]]-->
+  A cogshell block is a span of text in a file containing three markers: (1) program
+  start, (2) program end, and (3) output end.
 
-  Blocks can read these environment variables:
-    COGSH_SOURCE             Path of the file being processed
-    COGSH_BLOCK_NUM          Index of the current block (starting at 1)
-    COGSH_BLOCK_LINE         Line number of the block's program start marker
-    COGSH_BLOCK_OUTPUT_PREV  Path to a file containing the block's previous output
+  When a block is executed, the text between its program start and end markers
+  (`[[[cogsh` to `]]]` by default) is interpreted as a Bash script and executed. Its
+  stdout is then inserted into the file between the program end marker and the output
+  end marker (`]]]` and `[[[end]]]` by default), replacing any previous content there.
+
+  For example, if you run this file through cogshell:
+
+    // This is my C++ file.
+    ...
+    /*[[[cogsh printf "void %s();\n" DoSomething DoAnotherThing DoLastThing ]]]*/
+    //[[[end]]]
+    ...
+
+  it will come out like this:
+
+    // This is my C++ file.
+    ...
+    /*[[[cogsh printf "void %s();\n" DoSomething DoAnotherThing DoLastThing ]]]*/
+    void DoSomething();
+    void DoAnotherThing();
+    void DoLastThing();
+    //[[[end]]]
+    ...
+
+  If the lines containing the program start and end markers share common indentation,
+  then each non-blank line of the program's output is indented the same way.
+
+  All blocks within a given file run in order, in a single Bash shell, from the file's
+  directory, with 'set -euo pipefail' in effect so a failing command or missing variable
+  fails the block.
+
+Environment variables:
+
+  The following environment variables are set before blocks are executed:
+
+    $COGSH_FILE               Path of the file being processed (also provided at "$0")
+    $COGSH_PROG_IDX           Index of the current block (starting at 1)
+    $COGSH_PROG_START         Line number of the block's program start marker
+    $COGSH_PREV_OUTPUT_START  Line number in $COGSH_FILE where previous output starts
+    $COGSH_PREV_OUTPUT_END    Line number in $COGSH_FILE where previous output ends
+    $COGSH_PREV_OUTPUT        Path to a file containing dedented previous output
 ```
 <!--{{{end}}}-->

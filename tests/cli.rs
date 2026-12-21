@@ -6,7 +6,16 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
+/// Run cogshell with checksums disabled (to keep expected outputs readable), plus `args`
 fn cogshell(dir: &Path, args: &[impl AsRef<OsStr>], stdin: impl AsRef<[u8]>) -> Output {
+    let args: Vec<&OsStr> = std::iter::once(OsStr::new("-C"))
+        .chain(args.iter().map(AsRef::as_ref))
+        .collect();
+    cogshell_raw(dir, &args, stdin)
+}
+
+/// Run cogshell with exactly `args`
+fn cogshell_raw(dir: &Path, args: &[impl AsRef<OsStr>], stdin: impl AsRef<[u8]>) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_cogshell"))
         .args(args)
         .current_dir(dir)
@@ -47,7 +56,7 @@ fn in_place_with_shared_state() {
         "# Title\n\
          <!--[[[cogsh\n\
          X=hello\n\
-         echo \"$X from $(basename \"$COGSH_SOURCE\")\"\n\
+         echo \"$X from $(basename \"$COGSH_FILE\")\"\n\
          ]]]-->\n\
          stale\n\
          <!--[[[end]]]-->\n\
@@ -62,7 +71,7 @@ fn in_place_with_shared_state() {
         "# Title\n\
          <!--[[[cogsh\n\
          X=hello\n\
-         echo \"$X from $(basename \"$COGSH_SOURCE\")\"\n\
+         echo \"$X from $(basename \"$COGSH_FILE\")\"\n\
          ]]]-->\n\
          hello from doc.md\n\
          <!--[[[end]]]-->\n\
@@ -95,22 +104,36 @@ fn stdin_to_stdout_with_prologue_and_suffix() {
 fn checksums() {
     let dir = tempfile::tempdir().unwrap();
     let input = "[[[cogsh echo a ]]]\n[[[end]]]\n";
-    let out = stdout(&cogshell(dir.path(), &["-c", "-"], input));
+    // checksums are on by default
+    let out = stdout(&cogshell_raw(dir.path(), &["-"], input));
     assert!(
         out.starts_with("[[[cogsh echo a ]]]\na\n[[[end]]] (sum: "),
         "{out}"
     );
 
     // idempotent with checksums
-    assert_eq!(stdout(&cogshell(dir.path(), &["-c", "-"], &out)), out);
-    // checksum removed when not requested
+    assert_eq!(stdout(&cogshell_raw(dir.path(), &["-"], &out)), out);
+    // checksum removed with --no-checksums
     assert_eq!(
-        stdout(&cogshell(dir.path(), &["-"], &out)),
+        stdout(&cogshell_raw(dir.path(), &["--no-checksums", "-"], &out)),
         "[[[cogsh echo a ]]]\na\n[[[end]]]\n"
     );
     // edited output is detected
-    let err = stderr(&cogshell(dir.path(), &["-"], out.replace("\na\n", "\nb\n")));
-    assert!(err.contains("generated output has been edited"), "{err}");
+    let edited = out.replace("\na\n", "\nb\n");
+    let err = stderr(&cogshell_raw(dir.path(), &["-"], &edited));
+    assert!(
+        err.contains("error: generated output has been edited"),
+        "{err}"
+    );
+
+    // ...but with --force, it's only a warning, and the output is regenerated
+    let o = cogshell_raw(dir.path(), &["-f", "-"], &edited);
+    assert_eq!(stdout(&o), out);
+    let err = String::from_utf8(o.stderr).unwrap();
+    assert!(
+        err.contains("warning: generated output has been edited"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -118,10 +141,19 @@ fn custom_markers() {
     let dir = tempfile::tempdir().unwrap();
     let o = cogshell(
         dir.path(),
-        &["--markers", "{{ }} {{end}}", "-"],
-        "{{ echo x }}\n{{end}}\n",
+        &["--markers", "{{ }} <<end>>", "-"],
+        "{{ echo x }}\n<<end>>\n",
     );
-    assert_eq!(stdout(&o), "{{ echo x }}\nx\n{{end}}\n");
+    assert_eq!(stdout(&o), "{{ echo x }}\nx\n<<end>>\n");
+    let o = cogshell(
+        dir.path(),
+        &["-M", "<< >> <end>", "-"],
+        "<< echo y >>\n<end>\n",
+    );
+    assert_eq!(stdout(&o), "<< echo y >>\ny\n<end>\n");
+    // markers can't be prefixes of each other
+    let o = cogshell(dir.path(), &["-M", "{{ }} {{end}}", "-"], "");
+    assert_eq!(o.status.code(), Some(2));
 }
 
 #[test]
@@ -250,7 +282,7 @@ fn non_utf8_filename_and_extension() {
     let path = dir.path().join(name);
     fs::write(
         &path,
-        "[[[cogsh\nprintf %s \"$COGSH_SOURCE\" | od -An -tx1 | tr -d ' \\n'; echo\nprintf %s \"$(basename \"$COGSH_BLOCK_OUTPUT_PREV\")\" | od -An -tx1 | tr -d ' \\n'; echo\n]]]\n[[[end]]]\n",
+        "[[[cogsh\nprintf %s \"$COGSH_FILE\" | od -An -tx1 | tr -d ' \\n'; echo\nprintf %s \"$(basename \"$COGSH_PREV_OUTPUT\")\" | od -An -tx1 | tr -d ' \\n'; echo\n]]]\n[[[end]]]\n",
     )
     .unwrap();
     stdout(&cogshell(dir.path(), &[name], ""));
@@ -273,22 +305,19 @@ fn check_reports_changes_without_writing() {
     fs::write(dir.path().join("fresh.txt"), fresh).unwrap();
 
     // up to date: success, no output
-    let o = cogshell(dir.path(), &["--check", "fresh.txt"], "");
+    let o = cogshell(dir.path(), &["--check", "-l", "fresh.txt"], "");
     assert_eq!(stdout(&o), "");
     assert_eq!(String::from_utf8_lossy(&o.stderr), "");
 
     // stale file anywhere in the list: all files checked, exit 5, nothing written
     let o = cogshell(
         dir.path(),
-        &["--check", "stale.txt", "fresh.txt", "-"],
+        &["--check", "--list-changed", "stale.txt", "fresh.txt", "-"],
         stale,
     );
     assert_eq!(o.status.code(), Some(5));
-    assert_eq!(o.stdout, b"");
-    assert_eq!(
-        String::from_utf8_lossy(&o.stderr),
-        "stale.txt: would change\n<stdin>: would change\n"
-    );
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "stale.txt\n<stdin>\n");
+    assert_eq!(String::from_utf8_lossy(&o.stderr), "");
     assert_eq!(
         fs::read_to_string(dir.path().join("stale.txt")).unwrap(),
         stale
@@ -323,23 +352,8 @@ fn check_diff() {
 
     // custom diff command
     for source in ["stale.txt", "-"] {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_cogshell"))
-            .args(["--check", "--diff", source])
-            // a command with args, given the current and new file paths
-            .env("COGSHELL_DIFF", "cat -u")
-            .current_dir(dir.path())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(stale.as_bytes())
-            .unwrap();
-        let o = child.wait_with_output().unwrap();
+        // a command with args, given the current and new file paths
+        let o = cogshell(dir.path(), &["--check", "--diff=cat -u", source], stale);
         assert_eq!(o.status.code(), Some(5));
         assert_eq!(
             String::from_utf8(o.stdout).unwrap(),
@@ -356,12 +370,7 @@ fn check_diff_command_with_args_and_spaced_path() {
         "[[[cogsh echo new ]]]\nold\n[[[end]]]\n",
     )
     .unwrap();
-    let o = Command::new(env!("CARGO_BIN_EXE_cogshell"))
-        .args(["--check", "--diff", "a b.txt"])
-        .env("COGSHELL_DIFF", "diff -U0")
-        .current_dir(dir.path())
-        .output()
-        .unwrap();
+    let o = cogshell(dir.path(), &["--check", "--diff=diff -U0", "a b.txt"], "");
     assert_eq!(o.status.code(), Some(5));
     let out = String::from_utf8(o.stdout).unwrap();
     // GNU diff quotes filenames containing spaces; BSD diff doesn't
@@ -372,12 +381,7 @@ fn check_diff_command_with_args_and_spaced_path() {
     assert!(out.contains("@@ -2 +2 @@\n-old\n+new\n"), "{out}");
 
     // a failing diff command is an error
-    let o = Command::new(env!("CARGO_BIN_EXE_cogshell"))
-        .args(["--check", "--diff", "a b.txt"])
-        .env("COGSHELL_DIFF", "exit 2;")
-        .current_dir(dir.path())
-        .output()
-        .unwrap();
+    let o = cogshell(dir.path(), &["--check", "--diff=exit 2;", "a b.txt"], "");
     assert_eq!(o.status.code(), Some(1));
     let err = String::from_utf8(o.stderr).unwrap();
     assert!(err.contains(r#"diff command "exit 2;" failed"#), "{err}");
@@ -402,12 +406,11 @@ fn check_diff_dash_filename() {
     assert!(out.contains("\n-old\n+new\n"), "{out}");
 
     // also safe for custom diff commands without "--"
-    let o = Command::new(env!("CARGO_BIN_EXE_cogshell"))
-        .args(["--check", "--diff", "--", "-x.txt"])
-        .env("COGSHELL_DIFF", "diff -u")
-        .current_dir(dir.path())
-        .output()
-        .unwrap();
+    let o = cogshell(
+        dir.path(),
+        &["--check", "--diff=diff -u", "--", "-x.txt"],
+        "",
+    );
     assert_eq!(
         o.status.code(),
         Some(5),
@@ -450,15 +453,105 @@ fn strict_mode_applies_to_blocks() {
 #[test]
 fn block_env_vars() {
     let dir = tempfile::tempdir().unwrap();
-    let prog =
-        "echo \"num=$COGSH_BLOCK_NUM line=$COGSH_BLOCK_LINE\"; cat \"$COGSH_BLOCK_OUTPUT_PREV\"";
-    let input =
-        format!("[[[cogsh {prog} ]]]\nold 1\n[[[end]]]\n\n[[[cogsh {prog} ]]]\nold 2\n[[[end]]]\n");
+    let prog = concat!(
+        "echo \"idx=$COGSH_PROG_IDX start=$COGSH_PROG_START ",
+        "prev=$COGSH_PREV_OUTPUT_START-$COGSH_PREV_OUTPUT_END file=$COGSH_FILE $0\"; ",
+        "cat \"$COGSH_PREV_OUTPUT\"",
+    );
+    let input = format!(
+        "[[[cogsh {prog} ]]]\nold 1\n[[[end]]]\n\n  [[[cogsh {prog} ]]]\n  old 2a\n   old 2b\n  [[[end]]]\n"
+    );
     assert_eq!(
         stdout(&cogshell(dir.path(), &["-"], input)),
         format!(
-            "[[[cogsh {prog} ]]]\nnum=1 line=1\nold 1\n[[[end]]]\n\n[[[cogsh {prog} ]]]\nnum=2 line=5\nold 2\n[[[end]]]\n"
+            "[[[cogsh {prog} ]]]\nidx=1 start=1 prev=2-2 file=<stdin> <stdin>\nold 1\n[[[end]]]\n\n  [[[cogsh {prog} ]]]\n  idx=2 start=5 prev=6-7 file=<stdin> <stdin>\n  old 2a\n   old 2b\n  [[[end]]]\n"
         )
+    );
+
+    // empty previous output: END is START - 1
+    let prog = "echo $COGSH_PREV_OUTPUT_START-$COGSH_PREV_OUTPUT_END";
+    let o = cogshell(
+        dir.path(),
+        &["-"],
+        format!("[[[cogsh {prog} ]]]\n[[[end]]]\n"),
+    );
+    assert_eq!(stdout(&o), format!("[[[cogsh {prog} ]]]\n2-1\n[[[end]]]\n"));
+}
+
+#[test]
+fn prev_output_is_dedented() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = "  [[[cogsh sed 's/^/>/' \"$COGSH_PREV_OUTPUT\" ]]]\n  a\n   b\n\n  [[[end]]]\n";
+    assert_eq!(
+        stdout(&cogshell(dir.path(), &["-"], input)),
+        "  [[[cogsh sed 's/^/>/' \"$COGSH_PREV_OUTPUT\" ]]]\n  >a\n  > b\n  >\n  [[[end]]]\n"
+    );
+}
+
+#[test]
+fn exit_code_and_no_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let stale = "[[[cogsh echo new ]]]\nold\n[[[end]]]\n";
+    let fresh = "[[[cogsh echo new ]]]\nnew\n[[[end]]]\n";
+    let path = dir.path().join("f.txt");
+
+    // --exit-code: writes, and exits 5 if changed
+    fs::write(&path, stale).unwrap();
+    let o = cogshell(dir.path(), &["-e", "f.txt"], "");
+    assert_eq!(o.status.code(), Some(5));
+    assert_eq!(fs::read_to_string(&path).unwrap(), fresh);
+    let o = cogshell(dir.path(), &["--exit-code", "f.txt"], "");
+    assert_eq!(o.status.code(), Some(0));
+
+    // --no-write: doesn't write, and exits 0 even if it would change
+    fs::write(&path, stale).unwrap();
+    for flag in ["-W", "--no-write"] {
+        let o = cogshell(dir.path(), &[flag, "f.txt"], "");
+        assert_eq!(o.status.code(), Some(0));
+        assert_eq!(fs::read_to_string(&path).unwrap(), stale);
+    }
+    // ...including stdin to stdout
+    let o = cogshell(dir.path(), &["-W", "-"], stale);
+    assert_eq!(stdout(&o), "");
+}
+
+#[test]
+fn list_changed_while_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("a.txt"),
+        "[[[cogsh echo new ]]]\nold\n[[[end]]]\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("b.txt"),
+        "[[[cogsh echo new ]]]\nnew\n[[[end]]]\n",
+    )
+    .unwrap();
+    let o = cogshell(dir.path(), &["-l", "a.txt", "b.txt"], "");
+    assert_eq!(stdout(&o), "a.txt\n");
+    assert!(
+        fs::read_to_string(dir.path().join("a.txt"))
+            .unwrap()
+            .contains("\nnew\n")
+    );
+
+    // not allowed when the output itself goes to stdout
+    let o = cogshell(dir.path(), &["-l", "-"], "");
+    assert_eq!(o.status.code(), Some(2));
+}
+
+#[test]
+fn diff_while_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.txt");
+    fs::write(&path, "[[[cogsh echo new ]]]\nold\n[[[end]]]\n").unwrap();
+    let o = cogshell(dir.path(), &["-d", "a.txt"], "");
+    let out = stdout(&o);
+    assert!(out.contains("\n-old\n+new\n"), "{out}");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "[[[cogsh echo new ]]]\nnew\n[[[end]]]\n"
     );
 }
 
@@ -559,10 +652,10 @@ fn crlf_line_endings() {
 
     // idempotent with checksums
     let input = "[[[cogsh echo a ]]]\r\n[[[end]]]\r\n";
-    let out = stdout(&cogshell(dir.path(), &["-c", "-"], input));
+    let out = stdout(&cogshell_raw(dir.path(), &["-"], input));
     assert!(
         out.starts_with("[[[cogsh echo a ]]]\r\na\r\n[[[end]]] (sum: "),
         "{out:?}"
     );
-    assert_eq!(stdout(&cogshell(dir.path(), &["-c", "-"], &out)), out);
+    assert_eq!(stdout(&cogshell_raw(dir.path(), &["-"], &out)), out);
 }

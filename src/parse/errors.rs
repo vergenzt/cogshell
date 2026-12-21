@@ -3,7 +3,8 @@ use std::ops::Range;
 
 use annotate_snippets::{Annotation, AnnotationKind, Level, Renderer, Snippet};
 
-use crate::parse::{FileContext, MarkerInst, MarkerKind};
+use crate::args::markers::MarkerConfig;
+use crate::parse::{LoadedFile, MarkerInst, MarkerKind};
 
 #[derive(Debug)]
 pub enum ParseErrorKind {
@@ -29,12 +30,14 @@ pub enum ParseErrorKind {
 #[derive(Debug)]
 pub struct ParseError<'a> {
     pub kind: ParseErrorKind,
-    pub ctx: &'a FileContext<'a>,
+    pub ctx: &'a LoadedFile,
+    /// The markers used to parse the file
+    pub markers: &'a MarkerConfig,
 }
 
 impl ParseError<'_> {
     fn marker_str(&self, kind: MarkerKind) -> String {
-        String::from_utf8_lossy(&self.ctx.config.markers[kind as usize]).into_owned()
+        String::from_utf8_lossy(&self.markers[kind as usize]).into_owned()
     }
 
     /// Error title, primary span (with label), and context spans (with labels)
@@ -91,6 +94,15 @@ impl ParseError<'_> {
 
     /// Render a human-readable diagnostic for this error
     pub fn render(&self, styled: bool) -> String {
+        self.render_at(Level::ERROR, styled)
+    }
+
+    /// Render a human-readable diagnostic for this problem as a (non-fatal) warning
+    pub fn render_warning(&self, styled: bool) -> String {
+        self.render_at(Level::WARNING, styled)
+    }
+
+    fn render_at(&self, level: Level, styled: bool) -> String {
         let (title, (primary, primary_label), context) = self.describe();
         let path = self.ctx.source.display_name().into_owned();
 
@@ -101,7 +113,12 @@ impl ParseError<'_> {
             |r: &Range<usize>| source.is_char_boundary(r.start) && source.is_char_boundary(r.end);
         if !(on_boundary(&primary) && context.iter().all(|(r, _)| on_boundary(r))) {
             let loc = self.ctx.lines.loc(primary.start);
-            return format!("error: {path}:{loc}: {title}");
+            let level_name = if level == Level::WARNING {
+                "warning"
+            } else {
+                "error"
+            };
+            return format!("{level_name}: {path}:{loc}: {title}");
         }
 
         let annotations =
@@ -111,7 +128,7 @@ impl ParseError<'_> {
                     .map(|(span, label)| AnnotationKind::Context.span(span).label(label)),
             );
         let annotations: Vec<Annotation> = annotations.collect();
-        let report = Level::ERROR
+        let report = level
             .primary_title(title)
             .element(Snippet::source(source).path(path).annotations(annotations));
         let renderer = if styled {

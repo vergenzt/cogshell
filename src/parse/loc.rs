@@ -19,14 +19,14 @@ impl Display for Loc {
 
 /// Index of line start offsets, for converting byte offsets into line/column locations
 #[derive(Debug, Clone)]
-pub struct LineIndex {
+pub struct LinesIndex {
     /// Offset of the start of each line
     starts: Vec<usize>,
     /// Total length of the content
     len: usize,
 }
 
-impl LineIndex {
+impl LinesIndex {
     pub fn new(content: &[u8]) -> Self {
         let starts = std::iter::once(0)
             .chain(
@@ -72,7 +72,7 @@ mod tests {
 
     #[test]
     fn locs() {
-        let idx = LineIndex::new(b"ab\ncd\n\nx");
+        let idx = LinesIndex::new(b"ab\ncd\n\nx");
         assert_eq!(
             idx.loc(0),
             Loc {

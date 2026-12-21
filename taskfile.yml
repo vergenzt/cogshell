@@ -1,0 +1,26 @@
+version: '3'
+
+vars:
+  # The README embeds `cogshell --help`, which contains the default markers, so its own block uses alternate
+  # markers. Checksums are disabled since edits to the README's block are synced back to help.txt.
+  README_ARGS: -C --markers '{{"{{{cogsh }}} {{{end}}}"}}'
+
+tasks:
+  default:
+    cmds:
+      - task --list
+
+  test:
+    desc: Run all tests
+    cmds:
+      - cargo test
+
+  readme:
+    desc: Regenerate the generated sections of README.md
+    cmds:
+      - cargo run -q -- {{.README_ARGS}} README.md
+
+  check-readme:
+    desc: Fail if the generated sections of README.md are out of date
+    cmds:
+      - cargo run -q -- {{.README_ARGS}} --check --diff README.md

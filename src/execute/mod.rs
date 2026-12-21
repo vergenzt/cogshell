@@ -8,15 +8,16 @@ use std::process::{Command, ExitStatus, Stdio};
 
 use uuid::Uuid;
 
+use crate::args::RunConfig;
 use crate::args::io::FileOrStream;
 use crate::error::{Error, Result};
-use crate::parse::{Block, Checksum, File};
+use crate::parse::{Block, Checksum, ParsedFile};
 
 const DRIVER: &str = include_str!("driver.sh");
 
 /// Run all blocks in the file (in a single shell process) and return the file's new content (borrowed from the
 /// original if there are no blocks)
-pub fn execute_file_blocks<'f>(file: &'f File) -> Result<Cow<'f, [u8]>> {
+pub fn execute_file_blocks<'f>(file: &'f ParsedFile, cfg: &RunConfig) -> Result<Cow<'f, [u8]>> {
     if file.blocks.is_empty() {
         return Ok(Cow::Borrowed(&file.content));
     }
@@ -46,11 +47,11 @@ pub fn execute_file_blocks<'f>(file: &'f File) -> Result<Cow<'f, [u8]>> {
     cmd.arg(&prologue_terminator);
     cmd.args(&terminators); // passed as args rather than env to reduce visibility to block code
 
-    cmd.env("COGSH_SOURCE", OsStr::from_bytes(file.source.name_bytes()));
+    cmd.env("COGSH_FILE", OsStr::from_bytes(file.source.name_bytes()));
     cmd.env("COGSH_TEMP_DIR", temp_path);
     cmd.env("COGSH_NUM_BLOCKS", file.blocks.len().to_string());
-    if !file.config.prologue.is_empty() {
-        let mut prologue = file.config.prologue.join(&b'\n');
+    if !cfg.prologue.is_empty() {
+        let mut prologue = cfg.prologue.join(&b'\n');
         prologue.push(b'\n');
         cmd.env(
             "COGSH_PROLOGUE",
@@ -61,22 +62,24 @@ pub fn execute_file_blocks<'f>(file: &'f File) -> Result<Cow<'f, [u8]>> {
     for (i0, block) in file.blocks.iter().enumerate() {
         let i = i0 + 1; // 1-based indexing for var names
         let start = block.markers.prog_beg.span.start;
-        let var = |name: &str| format!("COGSH_BLOCK_{name}_{i}");
-        cmd.env(var("LINE"), (start.line + 1).to_string());
-        cmd.env(var("COL"), (start.col + 1).to_string());
-        cmd.env(var("OFFSET"), start.offset.to_string());
-        cmd.env(
-            var("PROG"),
-            write_temp(OsStr::new(&format!("block_{i}.sh")), &block.prog)?,
+        // (line numbers are 1-based; for empty previous output, END is START - 1)
+        let var = |name: &str| format!("COGSH_{name}_{i}");
+        cmd.env(var("PROG_START"), (start.line + 1).to_string());
+        let prev_lines = &block.output_prev_lines;
+        cmd.env(var("PREV_OUTPUT_START"), (prev_lines.start + 1).to_string());
+        cmd.env(var("PREV_OUTPUT_END"), prev_lines.end.to_string());
+        let prog_fname = OsString::from(format!("block_{i}.sh"));
+        cmd.env(var("PROG_FILE"), write_temp(&prog_fname, &block.prog)?);
+        let prev = dedent(
+            &file.content[block.output_prev.clone()],
+            block.output_prefix,
         );
-        cmd.env(var("OUTPUT_PFX"), OsStr::from_bytes(block.output_prefix));
-        let prev = &file.content[block.output_prev.clone()];
         let mut prev_name = OsString::from(format!("output_prev_{i}"));
         if let Some(ext) = source_ext {
             prev_name.push(".");
             prev_name.push(ext);
         }
-        cmd.env(var("OUTPUT_PREV"), write_temp(&prev_name, prev)?);
+        cmd.env(var("PREV_OUTPUT"), write_temp(&prev_name, &prev)?);
     }
 
     // run in the directory containing the source file (if source is not stdin)
@@ -130,7 +133,20 @@ pub fn execute_file_blocks<'f>(file: &'f File) -> Result<Cow<'f, [u8]>> {
             file.source
         )));
     }
-    Ok(Cow::Owned(render(file, &outputs)))
+    Ok(Cow::Owned(render(file, cfg, &outputs)))
+}
+
+/// Remove `prefix` from the start of each line of `text` which starts with it (undoing the output prefix added by
+/// [`format_output`])
+fn dedent<'t>(text: &'t [u8], prefix: &[u8]) -> Cow<'t, [u8]> {
+    if prefix.is_empty() {
+        return Cow::Borrowed(text);
+    }
+    let mut out = Vec::with_capacity(text.len());
+    for line in text.split_inclusive(|&b| b == b'\n') {
+        out.extend_from_slice(line.strip_prefix(prefix).unwrap_or(line));
+    }
+    Cow::Owned(out)
 }
 
 /// Describe why the driver stopped before reaching a terminator
@@ -191,7 +207,7 @@ fn format_output(raw: &[u8], prefix: &[u8], suffix: &[u8], crlf: bool) -> Vec<u8
 }
 
 /// Splice the new block outputs into the file content
-fn render(file: &File, outputs: &[Vec<u8>]) -> Vec<u8> {
+fn render(file: &ParsedFile, cfg: &RunConfig, outputs: &[Vec<u8>]) -> Vec<u8> {
     let content = &file.content;
     let mut out = Vec::with_capacity(content.len());
     let mut cursor = 0;
@@ -202,19 +218,14 @@ fn render(file: &File, outputs: &[Vec<u8>]) -> Vec<u8> {
             end,
             ..
         } = block;
-        let generated = format_output(
-            raw,
-            block.output_prefix,
-            &file.config.output_line_suffix,
-            block.crlf,
-        );
+        let generated = format_output(raw, block.output_prefix, &cfg.suffix, block.crlf);
 
         // everything up to and including the program end marker's line
         out.extend_from_slice(&content[cursor..output_prev.start]);
         out.extend_from_slice(&generated);
         // the output end marker's line, up to and including the marker
         out.extend_from_slice(&content[output_prev.end..markers.outp_end.span.end.offset]);
-        if file.config.output_checksums {
+        if cfg.checksums_out {
             out.extend_from_slice(Checksum::format(&generated).as_bytes());
         }
         // (any previous checksum is skipped, and dropped if checksums are not enabled)
@@ -238,6 +249,12 @@ mod tests {
         assert_eq!(read_until_terminator(&mut r, b"T2").unwrap().unwrap(), b"c");
         assert_eq!(read_until_terminator(&mut r, b"T3").unwrap().unwrap(), b"");
         assert_eq!(read_until_terminator(&mut r, b"T4").unwrap(), None);
+    }
+
+    #[test]
+    fn dedenting() {
+        assert_eq!(dedent(b"  a\n", b""), &b"  a\n"[..]);
+        assert_eq!(dedent(b"  a\n\n b\n  c", b"  "), &b"a\n\n b\nc"[..]);
     }
 
     #[test]

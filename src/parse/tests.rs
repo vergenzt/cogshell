@@ -1,32 +1,29 @@
+use std::marker::PhantomData;
 use std::path::PathBuf;
 
 use yare::parameterized;
 
 use super::*;
-use crate::args::io::{FileOrStream, In};
-use crate::config::{Config, MarkerConfig};
+use crate::args::RunConfig;
+use crate::args::io::FileOrStream;
 
-fn config() -> Config {
-    Config {
-        output_checksums: false,
-        output_line_suffix: vec![],
-        prologue: vec![],
-        markers: MarkerConfig::default(),
-    }
+fn config() -> RunConfig {
+    RunConfig::default()
 }
 
-fn ctx<'a>(config: &'a Config, content: &str) -> FileContext<'a> {
-    FileContext::from_content(
-        FileOrStream::File(PathBuf::from("test.txt"), In),
+fn ctx(content: &str) -> LoadedFile {
+    LoadedFile::from_content(
+        FileOrStream::File(PathBuf::from("test.txt"), PhantomData),
         content.as_bytes().to_vec(),
-        config,
     )
 }
 
 fn parse_one(content: &str) -> (String, String, String) {
     let config = config();
-    let ctx = ctx(&config, content);
-    let file = File::parse(&ctx).map_err(|e| e.render(false)).unwrap();
+    let ctx = ctx(content);
+    let file = ParsedFile::parse(&ctx, &config)
+        .map_err(|e| e.render(false))
+        .unwrap();
     assert_eq!(file.blocks.len(), 1);
     let b = &file.blocks[0];
     let s = |b: &[u8]| String::from_utf8(b.to_vec()).unwrap();
@@ -76,14 +73,14 @@ fn block_parsing(content: &str, prog: &str, prefix: &str, prev: &str) {
 
 fn parse_err(content: &str) -> String {
     let config = config();
-    let ctx = ctx(&config, content);
-    File::parse(&ctx).unwrap_err().render(false)
+    let ctx = ctx(content);
+    ParsedFile::parse(&ctx, &config).unwrap_err().render(false)
 }
 
 fn crlf(content: &str) -> bool {
     let config = config();
-    let ctx = ctx(&config, content);
-    File::parse(&ctx).unwrap().blocks[0].crlf
+    let ctx = ctx(content);
+    ParsedFile::parse(&ctx, &config).unwrap().blocks[0].crlf
 }
 
 #[test]
@@ -98,8 +95,8 @@ fn crlf_detection() {
 #[test]
 fn locations() {
     let config = config();
-    let ctx = ctx(&config, "a\nb [[[cogsh\n]]]\n[[[end]]]\n");
-    let file = File::parse(&ctx).unwrap();
+    let ctx = ctx("a\nb [[[cogsh\n]]]\n[[[end]]]\n");
+    let file = ParsedFile::parse(&ctx, &config).unwrap();
     let start = file.blocks[0].markers.prog_beg.span.start;
     assert_eq!((start.line, start.col, start.offset), (1, 2, 4));
     assert_eq!(start.to_string(), "2:3");
@@ -108,8 +105,8 @@ fn locations() {
 #[test]
 fn no_blocks() {
     let config = config();
-    let ctx = ctx(&config, "nothing to see here\n");
-    assert!(File::parse(&ctx).unwrap().blocks.is_empty());
+    let ctx = ctx("nothing to see here\n");
+    assert!(ParsedFile::parse(&ctx, &config).unwrap().blocks.is_empty());
 }
 
 #[test]
@@ -144,6 +141,31 @@ fn edited_output() {
         Checksum::format(b"out\n")
     );
     parse_one(&good);
-    let err = parse_err(&good.replace("out\n", "edited\n"));
+    let edited = good.replace("out\n", "edited\n");
+    let err = parse_err(&edited);
     assert!(err.contains("generated output has been edited"), "{err}");
+
+    // with validation disabled, it's a warning instead
+    let config = RunConfig {
+        checksums_validate_in: false,
+        ..config()
+    };
+    let ctx = ctx(&edited);
+    let file = ParsedFile::parse(&ctx, &config).unwrap();
+    assert_eq!(file.blocks.len(), 1);
+    assert_eq!(file.warnings.len(), 1);
+    let warning = file.warnings[0].render_warning(false);
+    assert!(
+        warning.starts_with("warning: generated output has been edited"),
+        "{warning}"
+    );
+}
+
+#[test]
+fn prev_output_lines() {
+    let config = config();
+    let ctx = ctx("a\n[[[cogsh\n]]]\nx\ny\n[[[end]]]\n[[[cogsh ]]]\n[[[end]]]\n");
+    let file = ParsedFile::parse(&ctx, &config).unwrap();
+    assert_eq!(file.blocks[0].output_prev_lines, 3..5);
+    assert_eq!(file.blocks[1].output_prev_lines, 7..7);
 }

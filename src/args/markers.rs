@@ -4,8 +4,6 @@ use std::{
     str::FromStr,
 };
 
-use crate::args::Args;
-
 pub const DEFAULT_MARKERS: &str = "[[[cogsh ]]] [[[end]]]";
 
 /// Strings indicating start of program, end of program, and end of output
@@ -14,7 +12,7 @@ pub struct MarkerConfig([Vec<u8>; 3]);
 
 impl MarkerConfig {
     /// Validate and construct a marker config: markers must be non-empty, contain no whitespace,
-    /// and be distinct.
+    /// be distinct, and not be prefixes of each other.
     pub fn new(markers: [Vec<u8>; 3]) -> Result<Self, String> {
         for (i, m) in markers.iter().enumerate() {
             if m.is_empty() {
@@ -28,6 +26,17 @@ impl MarkerConfig {
                     "markers must be distinct (got {:?} twice)",
                     String::from_utf8_lossy(m)
                 ));
+            }
+        }
+        for (i, m) in markers.iter().enumerate() {
+            for (j, m2) in markers.iter().enumerate() {
+                if i != j && m.starts_with(m2) {
+                    return Err(format!(
+                        "markers must not be prefixes of each other ({:?} starts with {:?})",
+                        String::from_utf8_lossy(m),
+                        String::from_utf8_lossy(m2),
+                    ));
+                }
             }
         }
         Ok(Self(markers))
@@ -81,31 +90,6 @@ impl Deref for MarkerConfig {
     }
 }
 
-/// Configurable attributes for CogShell execution
-#[derive(Debug, Clone)]
-pub struct Config {
-    /// Whether to protect output in CogShell'd files from accidental modification by including a checksum after the
-    /// output end marker. (Existing checksums are always verified.)
-    pub output_checksums: bool,
-    /// Suffix to append to each non-blank output line
-    pub output_line_suffix: Vec<u8>,
-    /// Shell lines which will be run (once per file) before the first block
-    pub prologue: Vec<Vec<u8>>,
-    /// Strings indicating start of program, end of program, and end of output
-    pub markers: MarkerConfig,
-}
-
-impl From<&Args> for Config {
-    fn from(args: &Args) -> Self {
-        Self {
-            output_checksums: args.checksum,
-            output_line_suffix: args.suffix.clone(),
-            prologue: args.prologue.clone(),
-            markers: args.markers.clone(),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,6 +108,9 @@ mod tests {
         assert!("a b".parse::<MarkerConfig>().is_err());
         assert!("a b c d".parse::<MarkerConfig>().is_err());
         assert!("a b a".parse::<MarkerConfig>().is_err());
+        assert!("{{ }} {{end}}".parse::<MarkerConfig>().is_err());
+        assert!("<<start >> <<".parse::<MarkerConfig>().is_err());
+        assert!("ab b abc".parse::<MarkerConfig>().is_err());
     }
 
     #[test]
