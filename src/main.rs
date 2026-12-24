@@ -5,10 +5,10 @@ mod parse;
 mod utils;
 
 use std::ffi::{OsStr, OsString};
-use std::fs;
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
+use std::{fs, ops};
 
 use args::io::{FileOrStream, In};
 use args::{Action, Args, RunConfig};
@@ -56,12 +56,20 @@ enum Outcome {
     Changed,
 }
 
+impl ops::BitOrAssign for Outcome {
+    fn bitor_assign(&mut self, rhs: Self) {
+        *self = if *self == Outcome::Unchanged && rhs == Outcome::Unchanged {
+            Outcome::Unchanged
+        } else {
+            Outcome::Changed
+        };
+    }
+}
+
 fn run(args: &Args) -> Result<Outcome> {
     let mut outcome = Outcome::Unchanged;
     for source in args.io.inputs() {
-        if process_file(source, args)? == Outcome::Changed {
-            outcome = Outcome::Changed;
-        }
+        outcome |= process_file(source, args)?;
     }
     Ok(outcome)
 }
