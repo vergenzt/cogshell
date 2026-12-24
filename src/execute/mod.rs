@@ -9,8 +9,8 @@ use uuid::Uuid;
 
 use crate::args::RunConfig;
 use crate::args::io::FileOrStream;
-use crate::error::{Error, Result};
 use crate::parse::{Block, Checksum, ParsedFile};
+use anyhow::{Context, Result, bail};
 
 const DRIVER: &str = include_str!("driver.sh");
 
@@ -92,20 +92,14 @@ pub fn execute_file_blocks<'f>(file: &'f ParsedFile, cfg: &RunConfig) -> Result<
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| Error::msg(format!("failed to run bash: {e}")))?;
+    let mut child = cmd.spawn().context("failed to run bash")?;
     let mut reader = BufReader::new(child.stdout.take().unwrap());
 
     // (the prologue's stdout is redirected to stderr, so there's no output to keep here)
     if read_until_terminator(&mut reader, prologue_terminator.as_bytes())?.is_none() {
         drop(reader);
         let status = child.wait()?;
-        return Err(Error::msg(format!(
-            "{}: prologue {}",
-            file.source,
-            failure_reason(status)
-        )));
+        bail!("{}: prologue {}", file.source, failure_reason(status));
     }
 
     let mut outputs = Vec::with_capacity(file.blocks.len());
@@ -116,21 +110,14 @@ pub fn execute_file_blocks<'f>(file: &'f ParsedFile, cfg: &RunConfig) -> Result<
                 drop(reader);
                 let status = child.wait()?;
                 let loc = block.markers.prog_beg.span.start;
-                return Err(Error::msg(format!(
-                    "{}:{loc}: block {}",
-                    file.source,
-                    failure_reason(status)
-                )));
+                bail!("{}:{loc}: block {}", file.source, failure_reason(status));
             }
         }
     }
     drop(reader);
     let status = child.wait()?;
     if !status.success() {
-        return Err(Error::msg(format!(
-            "{}: cogshell driver failed ({status})",
-            file.source
-        )));
+        bail!("{}: cogshell driver failed ({status})", file.source);
     }
     Ok(Cow::Owned(render(file, cfg, &outputs)))
 }

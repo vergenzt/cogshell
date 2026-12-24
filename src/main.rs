@@ -1,5 +1,4 @@
 mod args;
-mod error;
 mod execute;
 mod parse;
 mod utils;
@@ -10,9 +9,9 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::{fs, ops};
 
+use anyhow::{Context, Result, bail};
 use args::io::{FileOrStream, In};
 use args::{Action, Args, RunConfig};
-use error::{Error, Result};
 use parse::{LoadedFile, ParsedFile};
 
 pub fn main() -> ExitCode {
@@ -38,7 +37,10 @@ pub fn main() -> ExitCode {
         Ok(Outcome::Changed) if args.exit_nonzero_if_changed => ExitCode::from(EXIT_CODE_CHANGED),
         Ok(_) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("{e}");
+            match e.downcast_ref::<Report>() {
+                Some(report) => eprintln!("{report}"),
+                None => eprintln!("error: {e:#}"),
+            }
             ExitCode::FAILURE
         }
     }
@@ -77,7 +79,7 @@ fn run(args: &Args) -> Result<Outcome> {
 /// Parse a file, run its blocks, report on whether it changed (as requested by `args`), and write the result (unless
 /// `--no-write` was given)
 fn process_file(source: &FileOrStream<In>, args: &Args) -> Result<Outcome> {
-    let loaded = LoadedFile::load_from(source.clone()).map_err(with_ctx(source))?;
+    let loaded = LoadedFile::load_from(source.clone()).with_context(|| source.to_string())?;
     let new_content = execute_file(&loaded, &args.cfg)?;
     let changed = new_content != loaded.content;
 
@@ -97,7 +99,9 @@ fn process_file(source: &FileOrStream<In>, args: &Args) -> Result<Outcome> {
         // a file being modified in place is left untouched if it hasn't changed (preserving its mtime)
         let unchanged_in_place = args.io.is_in_place() && output.is_file() && !changed;
         if !unchanged_in_place {
-            output.write_all(&new_content).map_err(with_ctx(&output))?;
+            output
+                .write_all(&new_content)
+                .with_context(|| output.to_string())?;
         }
     }
 
@@ -111,7 +115,7 @@ fn process_file(source: &FileOrStream<In>, args: &Args) -> Result<Outcome> {
 /// Parse a loaded file (reporting any warnings) and run its blocks, returning its new content
 fn execute_file(loaded: &LoadedFile, cfg: &RunConfig) -> Result<Vec<u8>> {
     let styled = io::stderr().is_terminal();
-    let file = ParsedFile::parse(loaded, cfg).map_err(|e| Error::Report(e.render(styled)))?;
+    let file = ParsedFile::parse(loaded, cfg).map_err(|e| Report(e.render(styled)))?;
     for warning in &file.warnings {
         eprintln!("{}", warning.render_warning(styled));
     }
@@ -142,17 +146,22 @@ fn show_diff(ctx: &LoadedFile, new_content: &[u8], diff_cmd: &OsString) -> Resul
         .arg(&old_path)
         .arg(&new_path)
         .status()
-        .map_err(|e| Error::msg(format!("failed to run diff command {label:?}: {e}")))?;
+        .with_context(|| format!("failed to run diff command {label:?}"))?;
     // like diff(1), exit code 1 means "files differ"
     match status.code() {
         Some(0 | 1) => Ok(()),
-        _ => Err(Error::msg(format!(
-            "diff command {label:?} failed ({status})"
-        ))),
+        _ => bail!("diff command {label:?} failed ({status})"),
     }
 }
 
-/// Annotate an I/O error with the file it relates to
-fn with_ctx(dest: &dyn std::fmt::Display) -> impl FnOnce(io::Error) -> Error + '_ {
-    move |e| Error::msg(format!("{dest}: {e}"))
+/// An already-formatted diagnostic, printed verbatim (rather than with an `error: ` prefix)
+#[derive(Debug)]
+struct Report(String);
+
+impl std::fmt::Display for Report {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0.trim_end())
+    }
 }
+
+impl std::error::Error for Report {}
