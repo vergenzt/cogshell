@@ -1,4 +1,3 @@
-use std::marker::PhantomData;
 use std::path::PathBuf;
 
 use yare::parameterized;
@@ -13,7 +12,7 @@ fn config() -> RunConfig {
 
 fn ctx(content: &str) -> LoadedFile {
     LoadedFile::from_content(
-        FileOrStream::File(PathBuf::from("test.txt"), PhantomData),
+        FileOrStream::File(PathBuf::from("test.txt").into()),
         content.as_bytes().to_vec(),
     )
 }

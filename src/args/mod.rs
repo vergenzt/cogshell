@@ -1,7 +1,7 @@
 pub mod io;
 pub mod markers;
 
-use std::ffi::OsString;
+use std::{ffi::OsString, slice};
 
 use io::{FileOrStream, In, Out};
 use lexopt::prelude::*;
@@ -20,16 +20,12 @@ pub enum Action {
     Version,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Args {
     pub cfg: RunConfig,
 
-    /// Files to process
-    pub files: Vec<FileOrStream<In>>,
-    /// Write the output here instead of modifying the input file in place
-    pub output: Option<FileOrStream<Out>>,
-    /// Whether to actually write results back to the output(s)
-    pub write_out: bool,
+    /// What to process, and where the results go
+    pub io: IOConfig,
     /// Return non-zero if any files changed or would change
     pub exit_nonzero_if_changed: bool,
     /// Write the name of each changed file to stdout
@@ -38,25 +34,51 @@ pub struct Args {
     pub diff: Option<OsString>,
 }
 
-impl Default for Args {
+/// The modes of input/output processing and their arguments
+#[derive(Debug, Clone)]
+pub enum IOConfig {
+    /// Write each input's result back to itself (stdin's goes to stdout)
+    InPlace(Vec<FileOrStream<In>>),
+    /// Execute the inputs, but write results nowhere
+    NoWrite(Vec<FileOrStream<In>>),
+    /// Write a single input's result to a different output
+    To(FileOrStream<In>, FileOrStream<Out>),
+}
+
+impl Default for IOConfig {
     fn default() -> Self {
-        Self {
-            cfg: Default::default(),
-            files: vec![],
-            output: None,
-            write_out: true,
-            exit_nonzero_if_changed: false,
-            list_changed: false,
-            diff: None,
-        }
+        Self::InPlace(vec![])
     }
 }
 
-impl Args {
-    /// Where the output for `source` is written: `--output` if given, otherwise back to the source itself (where
-    /// stdin's "source" is stdout)
-    pub fn output_for(&self, source: &FileOrStream<In>) -> FileOrStream<Out> {
-        self.output.clone().unwrap_or_else(|| source.reversed())
+impl IOConfig {
+    /// The inputs to process
+    pub fn inputs(&self) -> &[FileOrStream<In>] {
+        match self {
+            Self::InPlace(files) | Self::NoWrite(files) => files,
+            Self::To(input, _) => slice::from_ref(input),
+        }
+    }
+
+    /// Where the result for `source` is written, if anywhere
+    pub fn output_for(&self, source: &FileOrStream<In>) -> Option<FileOrStream<Out>> {
+        match self {
+            Self::InPlace(_) => Some(source.reversed()),
+            Self::NoWrite(_) => None,
+            Self::To(_, output) => Some(output.clone()),
+        }
+    }
+
+    /// Is each file's result written back to itself?
+    pub fn is_in_place(&self) -> bool {
+        matches!(self, Self::InPlace(_))
+    }
+
+    /// Will any result be written to stdout?
+    pub fn writes_stdout(&self) -> bool {
+        self.inputs()
+            .iter()
+            .any(|input| matches!(self.output_for(input), Some(FileOrStream::Stream(_))))
     }
 }
 
@@ -65,7 +87,7 @@ impl Args {
 #[derive(Debug, Clone)]
 pub struct RunConfig {
     /// Append a checksum after each output end marker
-    pub checksums_out: bool,
+    pub checksums_write_out: bool,
     /// Raise error if an existing checksum doesn't match its output
     pub checksums_validate_in: bool,
     /// Shell code run once per file (in the same shell) before the first block
@@ -81,7 +103,7 @@ impl Default for RunConfig {
         Self {
             prologue: vec![],
             suffix: vec![],
-            checksums_out: true,
+            checksums_write_out: true,
             checksums_validate_in: true,
             markers: MarkerConfig::default(),
         }
@@ -90,6 +112,9 @@ impl Default for RunConfig {
 
 fn parse(mut parser: lexopt::Parser) -> Result<Action, lexopt::Error> {
     let mut args = Args::default();
+    let mut files: Vec<FileOrStream<In>> = vec![];
+    let mut output: Option<FileOrStream<Out>> = None;
+    let mut no_write = false;
     let mut seen_stdin = false;
 
     while let Some(arg) = parser.next()? {
@@ -105,10 +130,10 @@ fn parse(mut parser: lexopt::Parser) -> Result<Action, lexopt::Error> {
                         return Err("stdin (\"-\") can only be given once".into());
                     }
                 }
-                args.files.push(arg);
+                files.push(arg);
             }
             Short('o') | Long("output") => {
-                args.output = Some(parser.value()?.into());
+                output = Some(parser.value()?.into());
             }
             Short('p') | Long("prologue") => {
                 args.cfg.prologue.push(parser.value()?.into_encoded_bytes());
@@ -120,7 +145,7 @@ fn parse(mut parser: lexopt::Parser) -> Result<Action, lexopt::Error> {
                 args.cfg.markers = MarkerConfig::from_bytes(parser.value()?.as_encoded_bytes())?;
             }
             Short('C') | Long("no-checksums") => {
-                args.cfg.checksums_out = false;
+                args.cfg.checksums_write_out = false;
             }
             Short('f') | Long("force") | Long("no-validate-checksums") => {
                 args.cfg.checksums_validate_in = false;
@@ -129,11 +154,11 @@ fn parse(mut parser: lexopt::Parser) -> Result<Action, lexopt::Error> {
                 args.exit_nonzero_if_changed = true;
             }
             Short('W') | Long("no-write") => {
-                args.write_out = false;
+                no_write = true;
             }
             Long("check") => {
                 args.exit_nonzero_if_changed = true;
-                args.write_out = false;
+                no_write = true;
             }
             Short('l') | Long("list-changed") => {
                 args.list_changed = true;
@@ -146,28 +171,28 @@ fn parse(mut parser: lexopt::Parser) -> Result<Action, lexopt::Error> {
         }
     }
 
+    args.io = match (output, no_write) {
+        _ if files.is_empty() => return Err("at least one FILE is required".into()),
+        // (--no-write takes precedence over --output, since nothing gets written)
+        (None | Some(_), true) => IOConfig::NoWrite(files),
+        (Some(output), false) => match <[_; 1]>::try_from(files) {
+            Ok([input]) => IOConfig::To(input, output),
+            Err(_) => return Err("--output can only be used with a single FILE".into()),
+        },
+        (None, false) => IOConfig::InPlace(files),
+    };
+
     validate(&args)?;
     Ok(Action::Run(args))
 }
 
 /// Check for invalid combinations of arguments
 fn validate(args: &Args) -> Result<(), lexopt::Error> {
-    if args.files.is_empty() {
-        return Err("at least one FILE is required".into());
-    }
-    if args.output.is_some() && args.files.len() > 1 {
-        return Err("--output can only be used with a single FILE".into());
-    }
     if args.list_changed && args.diff.is_some() {
         return Err("--list-changed cannot be used with --diff".into());
     }
     // (otherwise file names or diffs would be mixed in with the output)
-    let writes_stdout = args.write_out
-        && args
-            .files
-            .iter()
-            .any(|f| matches!(args.output_for(f), FileOrStream::Stream(_)));
-    if writes_stdout {
+    if args.io.writes_stdout() {
         if args.list_changed {
             return Err("--list-changed cannot be used when writing output to stdout".into());
         }
@@ -211,17 +236,17 @@ mod tests {
     fn defaults() {
         let a = run_args(&["file.md"]);
         assert!(a.cfg.prologue.is_empty());
-        assert!(a.cfg.checksums_out);
+        assert!(a.cfg.checksums_write_out);
         assert!(a.cfg.checksums_validate_in);
         assert!(a.cfg.suffix.is_empty());
         assert_eq!(a.cfg.markers, MarkerConfig::default());
-        assert!(a.write_out);
+        assert!(a.io.is_in_place());
         assert!(!a.exit_nonzero_if_changed);
         assert!(!a.list_changed);
         assert!(a.diff.is_none());
-        assert!(a.output.is_none());
-        assert_eq!(a.files.len(), 1);
-        assert_eq!(a.files[0].to_string(), "file.md");
+        assert!(a.io.is_in_place());
+        assert_eq!(a.io.inputs().len(), 1);
+        assert_eq!(a.io.inputs()[0].to_string(), "file.md");
     }
 
     #[test]
@@ -242,14 +267,14 @@ mod tests {
             "a.md",
         ]);
         assert_eq!(a.cfg.prologue, vec![b"A=1".to_vec(), b"B=2".to_vec()]);
-        assert!(!a.cfg.checksums_out);
+        assert!(!a.cfg.checksums_write_out);
         assert!(!a.cfg.checksums_validate_in);
         assert_eq!(a.cfg.suffix, b" #");
         assert_eq!(a.cfg.markers.to_string(), "<< >> <end>");
         assert!(a.exit_nonzero_if_changed);
-        assert!(!a.write_out);
+        assert!(matches!(a.io, IOConfig::NoWrite(_)));
         assert!(a.list_changed);
-        assert_eq!(a.files.len(), 1);
+        assert_eq!(a.io.inputs().len(), 1);
 
         let a = run_args(&[
             "--no-checksums",
@@ -257,7 +282,7 @@ mod tests {
             "--markers=a b c",
             "x",
         ]);
-        assert!(!a.cfg.checksums_out);
+        assert!(!a.cfg.checksums_write_out);
         assert!(!a.cfg.checksums_validate_in);
         assert_eq!(a.cfg.markers.to_string(), "a b c");
         assert!(!run_args(&["--force", "x"]).cfg.checksums_validate_in);
@@ -267,14 +292,14 @@ mod tests {
     fn check_and_diff() {
         let a = run_args(&["--check", "--diff", "a.md", "b.md"]);
         assert!(a.exit_nonzero_if_changed);
-        assert!(!a.write_out);
+        assert!(matches!(a.io, IOConfig::NoWrite(_)));
         assert_eq!(a.diff, Some(DIFF_CMD_DEFAULT.into()));
 
         let a = run_args(&["--check", "--diff=/usr/bin/diff -U3", "a.md", "b.md"]);
         assert_eq!(a.diff, Some("/usr/bin/diff -U3".into()));
 
         let a = run_args(&["-d", "a.md"]);
-        assert!(a.write_out);
+        assert!(a.io.is_in_place());
         assert_eq!(a.diff, Some(DIFF_CMD_DEFAULT.into()));
 
         let a = run_args(&["-ddiff -u", "a.md"]);
@@ -284,7 +309,7 @@ mod tests {
     #[test]
     fn multiple_files() {
         let a = run_args(&["a.md", "-", "--", "-weird-name"]);
-        let files: Vec<_> = a.files.iter().map(|f| f.to_string()).collect();
+        let files: Vec<_> = a.io.inputs().iter().map(|f| f.to_string()).collect();
         assert_eq!(files, ["a.md", "<stdin>", "-weird-name"]);
     }
 

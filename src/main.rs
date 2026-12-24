@@ -10,9 +10,7 @@ use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
-use atomic_write_file::AtomicWriteFile;
-
-use args::io::{FileOrStream, In, Out};
+use args::io::{FileOrStream, In};
 use args::{Action, Args, RunConfig};
 use error::{Error, Result};
 use parse::{LoadedFile, ParsedFile};
@@ -60,7 +58,7 @@ enum Outcome {
 
 fn run(args: &Args) -> Result<Outcome> {
     let mut outcome = Outcome::Unchanged;
-    for source in &args.files {
+    for source in args.io.inputs() {
         if process_file(source, args)? == Outcome::Changed {
             outcome = Outcome::Changed;
         }
@@ -78,7 +76,7 @@ fn process_file(source: &FileOrStream<In>, args: &Args) -> Result<Outcome> {
     if changed {
         if args.list_changed {
             let mut stdout = io::stdout().lock();
-            stdout.write_all(source.name_bytes())?;
+            stdout.write_all(source.name().as_encoded_bytes())?;
             stdout.write_all(b"\n")?;
             stdout.flush()?;
         }
@@ -87,12 +85,11 @@ fn process_file(source: &FileOrStream<In>, args: &Args) -> Result<Outcome> {
         }
     }
 
-    if args.write_out {
-        let output = args.output_for(source);
+    if let Some(output) = args.io.output_for(source) {
         // a file being modified in place is left untouched if it hasn't changed (preserving its mtime)
-        let unchanged_in_place = args.output.is_none() && output.is_file() && !changed;
+        let unchanged_in_place = args.io.is_in_place() && output.is_file() && !changed;
         if !unchanged_in_place {
-            write_output(&output, &new_content).map_err(with_ctx(&output))?;
+            output.write_all(&new_content).map_err(with_ctx(&output))?;
         }
     }
 
@@ -113,40 +110,17 @@ fn execute_file(loaded: &LoadedFile, cfg: &RunConfig) -> Result<Vec<u8>> {
     Ok(execute::execute_file_blocks(&file, cfg)?.into_owned())
 }
 
-/// Write content to a file (atomically, preserving the permissions of any existing file) or stdout
-fn write_output(output: &FileOrStream<Out>, content: &[u8]) -> io::Result<()> {
-    match output {
-        FileOrStream::File(path, _) => {
-            let mut file = AtomicWriteFile::open(path)?;
-            file.write_all(content)?;
-            file.commit()
-        }
-        FileOrStream::Stream(_) => {
-            let mut stdout = io::stdout().lock();
-            stdout.write_all(content)?;
-            stdout.flush()
-        }
-    }
-}
-
 /// Show a diff between a file's current and new content, by running the bash command `DIFF_CMD OLD NEW`
 fn show_diff(ctx: &LoadedFile, new_content: &[u8], diff_cmd: &OsString) -> Result<()> {
     let temp_dir = tempfile::Builder::new().prefix("cogshell-").tempdir()?;
+    // (separate directories, so that stdin's old and new files don't share a path)
+    let (old_dir, new_dir) = (temp_dir.path().join("old"), temp_dir.path().join("new"));
+    fs::create_dir_all(&old_dir)?;
+    fs::create_dir_all(&new_dir)?;
+    let old_path = ctx.source.as_file(&ctx.content, &old_dir)?;
     // keep the original file name (and so extension) for the diff tool's benefit
-    let (old_path, name) = match &ctx.source {
-        // (relative paths get a "./" prefix so names starting with "-" aren't mistaken for options, even by custom
-        // diff commands)
-        FileOrStream::File(path, _) => (
-            Path::new(".").join(path),
-            path.file_name().unwrap_or(OsStr::new("new")).to_owned(),
-        ),
-        FileOrStream::Stream(_) => {
-            let old_path = temp_dir.path().join("stdin.old");
-            fs::write(&old_path, &ctx.content)?;
-            (old_path, "stdin".into())
-        }
-    };
-    let new_path = temp_dir.path().join(name);
+    let name = Path::new(ctx.source.name()).file_name();
+    let new_path = new_dir.join(name.unwrap_or(OsStr::new("new")));
     fs::write(&new_path, new_content)?;
 
     // a bash command (possibly with args), to which the paths are appended

@@ -2,7 +2,6 @@ use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, BufRead, BufReader};
-use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 
@@ -32,7 +31,7 @@ pub fn execute_file_blocks<'f>(file: &'f ParsedFile, cfg: &RunConfig) -> Result<
 
     // file extension of source (raw, without leading dot), so that previous-output files can be handled per type
     let source_ext = match &file.source {
-        FileOrStream::File(path, _) => path.extension(),
+        FileOrStream::File(path) => path.extension(),
         FileOrStream::Stream(_) => None,
     };
 
@@ -43,11 +42,11 @@ pub fn execute_file_blocks<'f>(file: &'f ParsedFile, cfg: &RunConfig) -> Result<
 
     let mut cmd = Command::new("bash");
     cmd.arg("-c").arg(DRIVER);
-    cmd.arg(OsStr::from_bytes(file.source.name_bytes())); // make source also available as $0
+    cmd.arg(file.source.name()); // make source also available as $0
     cmd.arg(&prologue_terminator);
     cmd.args(&terminators); // passed as args rather than env to reduce visibility to block code
 
-    cmd.env("COGSH_FILE", OsStr::from_bytes(file.source.name_bytes()));
+    cmd.env("COGSH_FILE", file.source.name());
     cmd.env("COGSH_TEMP_DIR", temp_path);
     cmd.env("COGSH_NUM_BLOCKS", file.blocks.len().to_string());
     if !cfg.prologue.is_empty() {
@@ -83,7 +82,7 @@ pub fn execute_file_blocks<'f>(file: &'f ParsedFile, cfg: &RunConfig) -> Result<
     }
 
     // run in the directory containing the source file (if source is not stdin)
-    if let FileOrStream::File(path, _) = &file.source {
+    if let FileOrStream::File(path) = &file.source {
         let parent = std::path::absolute(path)?.parent().map(Path::to_path_buf);
         if let Some(parent) = parent {
             cmd.current_dir(parent);
@@ -225,7 +224,7 @@ fn render(file: &ParsedFile, cfg: &RunConfig, outputs: &[Vec<u8>]) -> Vec<u8> {
         out.extend_from_slice(&generated);
         // the output end marker's line, up to and including the marker
         out.extend_from_slice(&content[output_prev.end..markers.outp_end.span.end.offset]);
-        if cfg.checksums_out {
+        if cfg.checksums_write_out {
             out.extend_from_slice(Checksum::format(&generated).as_bytes());
         }
         // (any previous checksum is skipped, and dropped if checksums are not enabled)

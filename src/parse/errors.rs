@@ -104,7 +104,7 @@ impl ParseError<'_> {
 
     fn render_at(&self, level: Level, styled: bool) -> String {
         let (title, (primary, primary_label), context) = self.describe();
-        let path = self.ctx.source.display_name().into_owned();
+        let path = self.ctx.source.to_string();
 
         // annotate-snippets needs a str whose byte offsets match ours; fall back to a one-line message if any span
         // doesn't land on a char boundary (possible if a non-UTF-8 marker matched inside a multi-byte character)
