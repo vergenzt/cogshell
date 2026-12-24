@@ -1,0 +1,3 @@
+[path."README.md"]
+verify-checksums = false
+markers = ["{{{cogsh", "}}}", "{{{end}}}"]

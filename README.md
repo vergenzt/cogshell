@@ -38,6 +38,9 @@ Arguments:
 Options:
   -h, --help               Print help
   -V, --version            Print version
+  -c, --config CFGPATH     Read configuration from CFGPATH
+      --no-config          Do not search for cogshell config in files. Cannot be
+                           passed with --config.
   -o, --output OUTNAME     Write output to OUTNAME ("-" for stdout) instead of
                            modifying FILE in place. Requires a single input FILE.
   -p, --prologue CODE      Line(s) of code to run once per file before the first
@@ -114,5 +117,41 @@ Environment variables:
     $COGSH_PREV_OUTPUT_START  Line number in $COGSH_FILE where previous output starts
     $COGSH_PREV_OUTPUT_END    Line number in $COGSH_FILE where previous output ends
     $COGSH_PREV_OUTPUT        Path to a file containing dedented previous output
+
+Config files:
+
+  By default, cogshell loads config from whichever of the following sources it
+  finds first in the current directory, if any:
+  - a file named `.cogshell.toml`,
+  - a `[package.metadata.cogshell]` section in a Cargo.toml file, or
+  - a `[tool.cogshell]` section in a pyproject.toml file
+
+  cogshell does NOT recurse into parent directories looking for config; it stops
+  if it finds nothing in the current directory.
+
+  Example:
+
+      # file: .cogshell.toml
+      prologue = ["source helpers.sh"]
+      suffix = "// ..."
+      markers = ["[[[codegen", "]]]", "[[[end]]]"]
+      output-checksums = true
+      verify-checksums = true
+
+      # individual paths can be provided different config
+      [path."src/foo.cpp"]
+
+      # prologue config accumulates: first config root prologue, then
+      # path-specific prologue, then prologue from command line args.
+      # all other config keys override, in that same order.
+      prologue = ["do_a_thing() {", "...", "}"]
+
+      # individual input paths may also be configured with an output path.
+      output = "src/foo.cpp.out"
+
+      # paths may also be named without additional configuration to tell
+      # cogshell to process them by default. if cogshell is not passed any path
+      # args on the command line, it processes any files named in its config.
+      [path."src/bar.cpp"]
 ```
 <!--{{{end}}}-->
