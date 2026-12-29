@@ -7,8 +7,8 @@ use std::process::{Command, ExitStatus, Stdio};
 
 use uuid::Uuid;
 
-use crate::args::RunConfig;
-use crate::args::io::FileOrStream;
+use crate::args::Config;
+use crate::args::io_types::FileOrStream;
 use crate::parse::{Block, Checksum, ParsedFile};
 use anyhow::{Context, Result, bail};
 
@@ -16,7 +16,7 @@ const DRIVER: &str = include_str!("driver.sh");
 
 /// Run all blocks in the file (in a single shell process) and return the file's new content (borrowed from the
 /// original if there are no blocks)
-pub fn execute_file_blocks<'f>(file: &'f ParsedFile, cfg: &RunConfig) -> Result<Cow<'f, [u8]>> {
+pub fn execute_file_blocks<'f>(file: &'f ParsedFile, cfg: &Config) -> Result<Cow<'f, [u8]>> {
     if file.blocks.is_empty() {
         return Ok(Cow::Borrowed(&file.content));
     }
@@ -193,7 +193,7 @@ fn format_output(raw: &[u8], prefix: &[u8], suffix: &[u8], crlf: bool) -> Vec<u8
 }
 
 /// Splice the new block outputs into the file content
-fn render(file: &ParsedFile, cfg: &RunConfig, outputs: &[Vec<u8>]) -> Vec<u8> {
+fn render(file: &ParsedFile, cfg: &Config, outputs: &[Vec<u8>]) -> Vec<u8> {
     let content = &file.content;
     let mut out = Vec::with_capacity(content.len());
     let mut cursor = 0;
@@ -211,7 +211,7 @@ fn render(file: &ParsedFile, cfg: &RunConfig, outputs: &[Vec<u8>]) -> Vec<u8> {
         out.extend_from_slice(&generated);
         // the output end marker's line, up to and including the marker
         out.extend_from_slice(&content[output_prev.end..markers.outp_end.span.end.offset]);
-        if cfg.checksums_write_out {
+        if cfg.output_checksums {
             out.extend_from_slice(Checksum::format(&generated).as_bytes());
         }
         // (any previous checksum is skipped, and dropped if checksums are not enabled)

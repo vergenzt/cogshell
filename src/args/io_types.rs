@@ -9,6 +9,7 @@ use std::{
 };
 
 use atomic_write_file::AtomicWriteFile;
+use serde::Deserialize;
 
 // https://rust-lang.github.io/api-guidelines/future-proofing.html#sealed-traits-protect-against-downstream-implementations-c-sealed
 mod private {
@@ -17,10 +18,10 @@ mod private {
     impl SealedInOrOut for super::Out {}
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct In;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct Out;
 
 pub trait InOrOut: private::SealedInOrOut + Clone {
@@ -51,7 +52,7 @@ impl_in_or_out!(In, io::Read, stdin, File::open, Out);
 impl_in_or_out!(Out, io::Write, stdout, File::create, In);
 
 /// Represents an argument which must be a file path.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct FileArg<IO: InOrOut> {
     path: PathBuf,
     io: PhantomData<IO>,
@@ -85,10 +86,18 @@ impl<IO: InOrOut> From<FileArg<IO>> for FileOrStream<IO> {
     }
 }
 
+impl<IO: InOrOut> From<PathBuf> for FileOrStream<IO> {
+    fn from(value: PathBuf) -> Self {
+        FileOrStream::File(FileArg::from(value))
+    }
+}
+
 /// Represents an argument which can be either a file path or "-" for stdin/stdout.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
 pub enum FileOrStream<IO: InOrOut> {
     File(FileArg<IO>),
+    #[serde(skip)]
     Stream(PhantomData<IO>),
 }
 

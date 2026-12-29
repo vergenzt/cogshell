@@ -10,18 +10,18 @@ use std::process::ExitCode;
 use std::{fs, ops};
 
 use anyhow::{Context, Result, bail};
-use args::io::{FileOrStream, In};
-use args::{Action, Args, RunConfig};
+use args::io_types::{FileOrStream, In};
+use args::{CliAction, CliArgs, FileArg, OutputConfig, ProcessArgs};
 use parse::{LoadedFile, ParsedFile};
 
 pub fn main() -> ExitCode {
     let args = match args::parse_env() {
-        Ok(Action::Run(args)) => args,
-        Ok(Action::Help) => {
+        Ok(CliAction::Run(args)) => args,
+        Ok(CliAction::Help) => {
             print!("{}", args::HELP);
             return ExitCode::SUCCESS;
         }
-        Ok(Action::Version) => {
+        Ok(CliAction::Version) => {
             println!("cogshell {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
@@ -34,7 +34,7 @@ pub fn main() -> ExitCode {
         }
     };
     match run(&args) {
-        Ok(Outcome::Changed) if args.exit_nonzero_if_changed => ExitCode::from(EXIT_CODE_CHANGED),
+        Ok(Outcome::Changed) if args.process.exit_code => ExitCode::from(EXIT_CODE_CHANGED),
         Ok(_) => ExitCode::SUCCESS,
         Err(e) => {
             match e.downcast_ref::<Report>() {
@@ -68,41 +68,51 @@ impl ops::BitOrAssign for Outcome {
     }
 }
 
-fn run(args: &Args) -> Result<Outcome> {
+fn run(args: &CliArgs) -> Result<Outcome> {
+    let config_file = ConfigFileContents::load(&args.process.config_file)?;
     let mut outcome = Outcome::Unchanged;
-    for source in args.io.inputs() {
-        outcome |= process_file(source, args)?;
+    for (source, file_args) in args.files(&config_file)? {
+        outcome |= process_file(&source, &file_args, &args.process)?;
     }
     Ok(outcome)
 }
 
-/// Parse a file, run its blocks, report on whether it changed (as requested by `args`), and write the result (unless
-/// `--no-write` was given)
-fn process_file(source: &FileOrStream<In>, args: &Args) -> Result<Outcome> {
+/// Parse a file, run its blocks, report on whether it changed (as requested by `process`), and write the result (unless
+/// its destination is nowhere)
+fn process_file(
+    source: &FileOrStream<In>,
+    file_args: &FileArg,
+    process: &ProcessArgs,
+) -> Result<Outcome> {
     let loaded = LoadedFile::load_from(source.clone()).with_context(|| source.to_string())?;
-    let new_content = execute_file(&loaded, &args.cfg)?;
+    let new_content = execute_file(&loaded, &file_args.config)?;
     let changed = new_content != loaded.content;
 
     if changed {
-        if args.list_changed {
+        if process.list_changed {
             let mut stdout = io::stdout().lock();
             stdout.write_all(source.name().as_encoded_bytes())?;
             stdout.write_all(b"\n")?;
             stdout.flush()?;
         }
-        if let Some(diff_cmd) = &args.diff {
+        if let Some(diff_cmd) = &process.diff {
             show_diff(&loaded, &new_content, diff_cmd)?;
         }
     }
 
-    if let Some(output) = args.io.output_for(source) {
-        // a file being modified in place is left untouched if it hasn't changed (preserving its mtime)
-        let unchanged_in_place = args.io.is_in_place() && output.is_file() && !changed;
-        if !unchanged_in_place {
-            output
-                .write_all(&new_content)
-                .with_context(|| output.to_string())?;
+    let output = match &file_args.destination {
+        OutputConfig::Nowhere => None,
+        OutputConfig::To(output) => Some(output.clone()),
+        OutputConfig::InPlace => {
+            let output = source.reversed();
+            // a file being modified in place is left untouched if it hasn't changed (preserving its mtime)
+            (changed || !output.is_file()).then_some(output)
         }
+    };
+    if let Some(output) = output {
+        output
+            .write_all(&new_content)
+            .with_context(|| output.to_string())?;
     }
 
     Ok(if changed {
@@ -113,7 +123,7 @@ fn process_file(source: &FileOrStream<In>, args: &Args) -> Result<Outcome> {
 }
 
 /// Parse a loaded file (reporting any warnings) and run its blocks, returning its new content
-fn execute_file(loaded: &LoadedFile, cfg: &RunConfig) -> Result<Vec<u8>> {
+fn execute_file(loaded: &LoadedFile, cfg: &Config) -> Result<Vec<u8>> {
     let styled = io::stderr().is_terminal();
     let file = ParsedFile::parse(loaded, cfg).map_err(|e| Report(e.render(styled)))?;
     for warning in &file.warnings {

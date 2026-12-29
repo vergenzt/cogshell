@@ -3,11 +3,11 @@ use std::path::PathBuf;
 use yare::parameterized;
 
 use super::*;
-use crate::args::RunConfig;
-use crate::args::io::FileOrStream;
+use crate::args::Config;
+use crate::args::io_types::FileOrStream;
 
-fn config() -> RunConfig {
-    RunConfig::default()
+fn config() -> Config {
+    Config::default()
 }
 
 fn ctx(content: &str) -> LoadedFile {
@@ -145,8 +145,8 @@ fn edited_output() {
     assert!(err.contains("generated output has been edited"), "{err}");
 
     // with validation disabled, it's a warning instead
-    let config = RunConfig {
-        checksums_validate_in: false,
+    let config = Config {
+        verify_checksums: false,
         ..config()
     };
     let ctx = ctx(&edited);

@@ -154,4 +154,4 @@ Config files:
       # args on the command line, it processes any files named in its config.
       [path."src/bar.cpp"]
 ```
-<!--{{{end}}}-->
+<!--{{{end}}} (sum: IRSeJcfj/o)-->

@@ -6,8 +6,9 @@ use regex::bytes::Regex;
 use super::block::Block;
 use super::errors::{ParseError, ParseErrorKind};
 use super::marker::MarkerKind;
-use crate::args::RunConfig;
-use crate::args::io::{FileOrStream, In};
+use crate::args::Config;
+use crate::args::io_types::{FileOrStream, In};
+use crate::args::markers::MarkerConfig;
 use crate::parse::{BlockMarkers, LinesIndex, MarkerInst, Span};
 
 #[derive(Debug)]
@@ -57,17 +58,14 @@ impl Deref for ParsedFile<'_> {
 
 /// Build a regex matching any of the markers, with capture group `m{i}` for marker `i`.
 /// Longer markers are tried first so that e.g. `[[[end]]]` wins over `]]]` (were they to start at the same offset).
-fn markers_regex(config: &RunConfig) -> Regex {
+fn markers_regex(markers: &MarkerConfig) -> Regex {
     let mut order: Vec<usize> = (0..3).collect();
-    order.sort_by_key(|&i| std::cmp::Reverse(config.markers[i].len()));
+    order.sort_by_key(|&i| std::cmp::Reverse(markers[i].len()));
     let alternatives: Vec<String> = order
         .into_iter()
         .map(|i| {
             // (markers may not be UTF-8, so escape every byte)
-            let escaped: String = config.markers[i]
-                .iter()
-                .map(|b| format!(r"\x{b:02x}"))
-                .collect();
+            let escaped: String = markers[i].iter().map(|b| format!(r"\x{b:02x}")).collect();
             format!("(?<m{i}>{escaped})")
         })
         .collect();
@@ -78,14 +76,14 @@ impl<'a> ParsedFile<'a> {
     #[allow(clippy::result_large_err)] // (returned at most once per file)
     pub fn parse(
         loaded_file: &'a LoadedFile,
-        config: &'a RunConfig,
+        config: &'a Config,
     ) -> Result<ParsedFile<'a>, ParseError<'a>> {
         let err = |kind| ParseError {
             kind,
             ctx: loaded_file,
             markers: &config.markers,
         };
-        let markers_re = markers_regex(config);
+        let markers_re = markers_regex(&config.markers);
 
         let mut blocks: Vec<Block> = Vec::new();
         let mut warnings = Vec::new();
@@ -119,9 +117,9 @@ impl<'a> ParsedFile<'a> {
                     prog_end,
                     outp_end,
                 };
-                let (block, checksum_mismatch) = Block::parse(loaded_file, markers).map_err(err)?;
-                if let Some(kind) = checksum_mismatch {
-                    if config.checksums_validate_in {
+                let block = Block::parse(loaded_file, markers).map_err(err)?;
+                if let Some(kind) = block.checksum_mismatch(loaded_file) {
+                    if config.verify_checksums {
                         return Err(err(kind));
                     }
                     warnings.push(err(kind));

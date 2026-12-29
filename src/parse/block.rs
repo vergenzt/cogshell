@@ -26,6 +26,8 @@ pub struct Block<'a> {
     pub output_prev: Range<usize>,
     /// Range of (0-based) line numbers occupied by the previous output
     pub output_prev_lines: Range<usize>,
+    /// The checksum following the output end marker, if present (not verified; see [`Checksum::matches`])
+    pub checksum: Option<Checksum<'a>>,
     /// Offset just past the output end marker and its checksum (if present)
     pub end: usize,
     /// Whether every line of the block's program (marker lines included) ends in CRLF, in which case output lines
@@ -34,12 +36,9 @@ pub struct Block<'a> {
 }
 
 impl<'a> Block<'a> {
-    /// Parse a CogShell block from matched markers. Also returns a [`ParseErrorKind::OutputEdited`] if the block's
-    /// previous output doesn't match its checksum, for the caller to treat as an error or a warning.
-    pub fn parse(
-        ctx: &'a LoadedFile,
-        markers: BlockMarkers,
-    ) -> Result<(Self, Option<ParseErrorKind>), ParseErrorKind> {
+    /// Parse a CogShell block from matched markers. Any checksum is extracted but not verified; see
+    /// [`Block::checksum_mismatch`].
+    pub fn parse(ctx: &'a LoadedFile, markers: BlockMarkers) -> Result<Self, ParseErrorKind> {
         let LoadedFile { content, lines, .. } = ctx;
         let BlockMarkers {
             prog_beg,
@@ -122,26 +121,30 @@ impl<'a> Block<'a> {
         prog.push(b'\n');
 
         let output_prev = lines.line_start(end_line + 1)..lines.line_start(out_line);
-        let output_prev_checksum =
-            Checksum::from_block_suffix(&content[outp_end.span.end.offset..]);
-        let end = outp_end.span.end.offset + output_prev_checksum.map_or(0, |c| c.len);
+        let checksum = Checksum::from_block_suffix(&content[outp_end.span.end.offset..]);
+        let end = outp_end.span.end.offset + checksum.map_or(0, |c| c.len);
 
-        let checksum_mismatch = output_prev_checksum
-            .filter(|checksum| !checksum.matches(&content[output_prev.clone()]))
-            .map(|_| ParseErrorKind::OutputEdited {
-                prog_beg,
-                checksum: outp_end.span.end.offset..end,
-            });
-
-        let block = Self {
+        Ok(Self {
             markers,
             prog,
             output_prefix,
             output_prev,
             output_prev_lines: end_line + 1..out_line,
+            checksum,
             end,
             crlf,
-        };
-        Ok((block, checksum_mismatch))
+        })
+    }
+
+    /// Compute the checksum of the block's previous output and compare it to the saved one. Returns a
+    /// [`ParseErrorKind::OutputEdited`] on mismatch, for the caller to treat as an error or a warning.
+    pub fn checksum_mismatch(&self, ctx: &LoadedFile) -> Option<ParseErrorKind> {
+        let checksum = self.checksum?;
+        (!checksum.matches(&ctx.content[self.output_prev.clone()])).then(|| {
+            ParseErrorKind::OutputEdited {
+                prog_beg: self.markers.prog_beg,
+                checksum: self.markers.outp_end.span.end.offset..self.end,
+            }
+        })
     }
 }

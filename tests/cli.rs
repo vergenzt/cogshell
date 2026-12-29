@@ -659,3 +659,123 @@ fn crlf_line_endings() {
     );
     assert_eq!(stdout(&cogshell_raw(dir.path(), &["-"], &out)), out);
 }
+
+const BLOCK: &str = "[[[cogsh echo hi ]]]\nold\n[[[end]]]\n";
+
+#[test]
+fn config_root_and_path_layers() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join(".cogshell.toml"),
+        "prologue = [\"A=root\"]\nsuffix = \" #root\"\n\n\
+         [path.\"a.md\"]\nprologue = [\"B=path\"]\nsuffix = \" #path\"\n",
+    )
+    .unwrap();
+    let block = "[[[cogsh echo ${A}${B-} ]]]\nold\n[[[end]]]\n";
+    fs::write(dir.path().join("a.md"), block).unwrap();
+    fs::write(dir.path().join("b.md"), block).unwrap();
+
+    // `./a.md` matches the `a.md` config; prologues accumulate, other keys override (command line last)
+    let o = cogshell(dir.path(), &["./a.md", "b.md", "-p", "A=cli"], "");
+    assert_eq!(stdout(&o), "");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("a.md")).unwrap(),
+        "[[[cogsh echo ${A}${B-} ]]]\nclipath #path\n[[[end]]]\n"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("b.md")).unwrap(),
+        "[[[cogsh echo ${A}${B-} ]]]\ncli #root\n[[[end]]]\n"
+    );
+    let o = cogshell(dir.path(), &["-s", " #cli", "a.md"], "");
+    assert_eq!(stdout(&o), "");
+    assert!(
+        fs::read_to_string(dir.path().join("a.md"))
+            .unwrap()
+            .contains("rootpath #cli")
+    );
+}
+
+#[test]
+fn config_named_files_and_output() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join(".cogshell.toml"),
+        "[path.\"in.md\"]\noutput = \"out.md\"\n\n[path.\"other.md\"]\n",
+    )
+    .unwrap();
+    fs::write(dir.path().join("in.md"), BLOCK).unwrap();
+    fs::write(dir.path().join("other.md"), BLOCK).unwrap();
+
+    let o = cogshell(dir.path(), &[] as &[&str], "");
+    assert_eq!(stdout(&o), "");
+    assert_eq!(fs::read_to_string(dir.path().join("in.md")).unwrap(), BLOCK);
+    assert_eq!(
+        fs::read_to_string(dir.path().join("out.md")).unwrap(),
+        "[[[cogsh echo hi ]]]\nhi\n[[[end]]]\n"
+    );
+    assert!(
+        fs::read_to_string(dir.path().join("other.md"))
+            .unwrap()
+            .contains("\nhi\n")
+    );
+
+    // --no-config ignores it all
+    let o = cogshell(dir.path(), &["--no-config"], "");
+    assert!(stderr(&o).contains("at least one FILE is required"));
+}
+
+#[test]
+fn config_in_cargo_and_pyproject_sections() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+    fs::write(
+        dir.path().join("pyproject.toml"),
+        "[tool.cogshell]\nsuffix = \" #py\"\n",
+    )
+    .unwrap();
+    fs::write(dir.path().join("a.md"), BLOCK).unwrap();
+    // (a Cargo.toml without a cogshell section is skipped)
+    cogshell(dir.path(), &["a.md"], "");
+    assert!(
+        fs::read_to_string(dir.path().join("a.md"))
+            .unwrap()
+            .contains("hi #py\n")
+    );
+
+    fs::write(
+        dir.path().join("Cargo.toml"),
+        "[package]\nname = \"x\"\n[package.metadata.cogshell]\nsuffix = \" #cargo\"\n",
+    )
+    .unwrap();
+    fs::write(dir.path().join("a.md"), BLOCK).unwrap();
+    cogshell(dir.path(), &["a.md"], "");
+    assert!(
+        fs::read_to_string(dir.path().join("a.md"))
+            .unwrap()
+            .contains("hi #cargo\n")
+    );
+}
+
+#[test]
+fn explicit_config_and_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("custom.toml"), "suffix = \" #custom\"\n").unwrap();
+    fs::write(dir.path().join("a.md"), BLOCK).unwrap();
+    cogshell(dir.path(), &["-c", "custom.toml", "a.md"], "");
+    assert!(
+        fs::read_to_string(dir.path().join("a.md"))
+            .unwrap()
+            .contains("hi #custom\n")
+    );
+
+    let o = cogshell(dir.path(), &["-c", "missing.toml", "a.md"], "");
+    assert!(stderr(&o).contains("missing.toml: not found"));
+
+    fs::write(dir.path().join("bad.toml"), "bogus = 1\n").unwrap();
+    let o = cogshell(dir.path(), &["-c", "bad.toml", "a.md"], "");
+    assert!(stderr(&o).contains("unknown key `bogus`"));
+
+    fs::write(dir.path().join("bad.toml"), "markers = [\"a\", \"b\"]\n").unwrap();
+    let o = cogshell(dir.path(), &["-c", "bad.toml", "a.md"], "");
+    assert!(stderr(&o).contains("`markers` must be an array of 3 strings"));
+}

@@ -4,10 +4,12 @@ use std::{
     str::FromStr,
 };
 
+use serde::Deserialize;
+
 pub const DEFAULT_MARKERS: &str = "[[[cogsh ]]] [[[end]]]";
 
 /// Strings indicating start of program, end of program, and end of output
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct MarkerConfig([Vec<u8>; 3]);
 
 impl MarkerConfig {
